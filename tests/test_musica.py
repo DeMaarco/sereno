@@ -34,6 +34,22 @@ class FakeSpotify(musica.Spotify):
         return None
 
 
+def track(name, artist):
+    return {"uri": "spotify:track:" + name, "name": name, "artists": [{"name": artist}]}
+
+
+class RankingTest(unittest.TestCase):
+    def test_misheard_artist_still_finds_the_title(self):
+        items = [track("ASTURIANA", "Hard GZ"), track("No Puedo Vivir Sin Ti", "Los Ronaldos"),
+                 track("No puedo vivir sin ti (feat. Alaska)", "Coque Malla")]
+        self.assertEqual(musica.best_track(items, "no puedo vivir sin ti diana")["artists"][0]["name"], "Los Ronaldos")
+
+    def test_said_artist_wins_between_equal_titles(self):
+        items = [track("No Puedo Vivir Sin Ti", "Los Ronaldos"), track("No Puedo Vivir Sin Ti", "El Canto Del Loco")]
+        self.assertEqual(musica.best_track(items, "no puedo vivir sin ti del canto del loco")["artists"][0]["name"],
+                         "El Canto Del Loco")
+
+
 class SpotifyTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -56,6 +72,10 @@ class SpotifyTest(unittest.TestCase):
     def test_my_playlist_is_found_before_public_ones(self):
         sp = FakeSpotify(self.path, [{"id": "pc", "is_active": True}])
         self.assertEqual(sp.play("mi lista de gimnasio", "lista"), "Pongo tu lista Gimnasio 🔥.")
+
+    def test_missing_own_playlist_is_not_replaced_by_a_public_one(self):
+        sp = FakeSpotify(self.path, [{"id": "pc", "is_active": True}])
+        self.assertEqual(sp.play("mi lista de correr", "lista"), "No encuentro ninguna lista tuya que se llame así.")
 
     def test_login_uses_pkce_and_rejects_a_forged_callback(self):
         sp = musica.Spotify(self.path, "http://127.0.0.1:8800/spotify/callback")

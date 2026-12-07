@@ -26,6 +26,22 @@ def _words(text):
     return re.findall(r"\w+", plain)
 
 
+FILLER = {"lista", "mi", "mis", "de", "la", "el", "playlist"}
+
+
+def best_track(items, query):
+    """Spotify ranks by popularity and a misheard artist ("Diana" for "Aitana") can push the song down; prefer the
+    track whose title is all in what was said, then one whose artist was said, then Spotify's own order."""
+    said = set(_words(query))
+
+    def score(pair):
+        i, item = pair
+        title = set(_words(re.split(r" - |\(", item["name"])[0])) or {""}
+        artists = set(w for a in item.get("artists", []) for w in _words(a["name"]))
+        return (title <= said, len(title & said) / len(title), bool(artists & said), -i)
+    return max(enumerate(items), key=score)[1]
+
+
 class NotLinked(Exception):
     pass
 
@@ -118,7 +134,7 @@ class Spotify:
         return json.loads(raw) if raw else None
 
     def _own_playlist(self, query):
-        words = set(_words(query)) - {"lista", "mi", "de", "la", "el", "playlist"}
+        words = set(_words(query)) - FILLER
         if not words:
             return None
         try:
@@ -126,26 +142,29 @@ class Spotify:
         except urllib.error.HTTPError:  # linked before playlist access was asked for
             return None
         best = max(mine, key=lambda p: len(words & set(_words(p["name"]))), default=None)
-        if best and words & set(_words(best["name"])):
+        # Most of what was said must be in the name: one shared word ("éxitos") is not "my playlist".
+        if best and len(words & set(_words(best["name"]))) >= 0.6 * len(words):
             return {"context_uri": best["uri"]}, "tu lista %s" % best["name"]
         return None
 
     def find(self, query, kind):
         if kind == "lista":
             own = self._own_playlist(query)
-            if own:
+            if own or {"mi", "mis"} & set(_words(query)):
                 return own
+            query = " ".join(w for w in _words(query) if w not in FILLER) or query
         t = KINDS.get(kind, "track")
-        res = self._api("GET", "/search?" + urllib.parse.urlencode({"q": query, "type": t, "limit": 5}))
+        res = self._api("GET", "/search?" + urllib.parse.urlencode({"q": query, "type": t, "limit": 10}))
         items = [i for i in (res.get(t + "s") or {}).get("items", []) if i]
         if not items:
             return None
-        item = items[0]
-        if t == "track":
-            artists = ", ".join(a["name"] for a in item.get("artists", [])[:2])
-            return {"uris": [item["uri"]]}, "%s, de %s" % (item["name"], artists) if artists else item["name"]
-        label = {"artist": "música de %s", "album": "el disco %s", "playlist": "la lista %s"}[t] % item["name"]
-        return {"context_uri": item["uri"]}, label
+        if t != "track":
+            item = items[0]
+            label = {"artist": "música de %s", "album": "el disco %s", "playlist": "la lista %s"}[t] % item["name"]
+            return {"context_uri": item["uri"]}, label
+        item = best_track(items, query)
+        artists = ", ".join(a["name"] for a in item.get("artists", [])[:2])
+        return {"uris": [item["uri"]]}, "%s, de %s" % (item["name"], artists) if artists else item["name"]
 
     def _device(self, wait=12):
         deadline = time.time() + wait
@@ -168,6 +187,8 @@ class Spotify:
     def play(self, query, kind="cancion"):
         found = self.find(query, kind)
         if not found:
+            if kind == "lista" and {"mi", "mis"} & set(_words(query)):
+                return "No encuentro ninguna lista tuya que se llame así."
             return "No encuentro %s en Spotify." % query
         body, label = found
         device = self._device()
