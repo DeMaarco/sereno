@@ -1,0 +1,257 @@
+{
+  "port": 8800,
+  "pin": "000000",
+  "tokens": [],
+  "actions": [
+    {
+      "id": "prev",
+      "page": "musica",
+      "label": "Anterior",
+      "icon": "⏮",
+      "type": "keys",
+      "value": "media_prev"
+    },
+    {
+      "id": "playpause",
+      "page": "musica",
+      "label": "Play / Pausa",
+      "icon": "⏯",
+      "type": "keys",
+      "value": "media_play_pause"
+    },
+    {
+      "id": "next",
+      "page": "musica",
+      "label": "Siguiente",
+      "icon": "⏭",
+      "type": "keys",
+      "value": "media_next"
+    },
+    {
+      "id": "mute",
+      "page": "musica",
+      "label": "Silenciar",
+      "icon": "🔇",
+      "type": "audio",
+      "value": "mute_toggle"
+    },
+    {
+      "id": "mic",
+      "page": "musica",
+      "label": "Micrófono",
+      "icon": "🎙️",
+      "type": "audio",
+      "value": "mic_toggle"
+    },
+    {
+      "id": "youtube",
+      "page": "atajos",
+      "label": "YouTube",
+      "icon": "▶️",
+      "type": "open",
+      "value": "https://www.youtube.com"
+    },
+    {
+      "id": "spotify",
+      "page": "atajos",
+      "label": "Spotify",
+      "icon": "🎧",
+      "type": "open",
+      "value": "spotify:"
+    },
+    {
+      "id": "discord",
+      "page": "atajos",
+      "label": "Discord",
+      "icon": "💬",
+      "type": "open",
+      "value": "discord://"
+    },
+    {
+      "id": "browser",
+      "page": "atajos",
+      "label": "Navegador",
+      "icon": "🌐",
+      "type": "open",
+      "value": "https://www.google.com"
+    },
+    {
+      "id": "explorer",
+      "page": "atajos",
+      "label": "Archivos",
+      "icon": "📁",
+      "type": "keys",
+      "value": "win+e"
+    },
+    {
+      "id": "desktop",
+      "page": "atajos",
+      "label": "Escritorio",
+      "icon": "🖥️",
+      "type": "keys",
+      "value": "win+d"
+    },
+    {
+      "id": "alttab",
+      "page": "atajos",
+      "label": "Cambiar ventana",
+      "icon": "🔀",
+      "type": "keys",
+      "value": "alt+tab"
+    },
+    {
+      "id": "screenshot",
+      "page": "atajos",
+      "label": "Recorte",
+      "icon": "✂️",
+      "type": "keys",
+      "value": "win+shift+s"
+    },
+    {
+      "id": "copy",
+      "page": "atajos",
+      "label": "Copiar",
+      "icon": "📋",
+      "type": "keys",
+      "value": "ctrl+c"
+    },
+    {
+      "id": "paste",
+      "page": "atajos",
+      "label": "Pegar",
+      "icon": "📌",
+      "type": "keys",
+      "value": "ctrl+v"
+    },
+    {
+      "id": "undo",
+      "page": "atajos",
+      "label": "Deshacer",
+      "icon": "↩️",
+      "type": "keys",
+      "value": "ctrl+z"
+    },
+    {
+      "id": "taskmgr",
+      "page": "atajos",
+      "label": "Tareas",
+      "icon": "📊",
+      "type": "keys",
+      "value": "ctrl+shift+esc"
+    },
+    {
+      "id": "steam",
+      "page": "juego",
+      "label": "Steam",
+      "icon": "🎮",
+      "type": "open",
+      "value": "steam://open/main"
+    },
+    {
+      "id": "gamebar",
+      "page": "juego",
+      "label": "Game Bar",
+      "icon": "🟩",
+      "type": "keys",
+      "value": "win+g"
+    },
+    {
+      "id": "clip",
+      "page": "juego",
+      "label": "Clip 30 s",
+      "icon": "⏪",
+      "type": "keys",
+      "value": "win+alt+g"
+    },
+    {
+      "id": "record",
+      "page": "juego",
+      "label": "Grabar",
+      "icon": "🔴",
+      "type": "keys",
+      "value": "win+alt+r"
+    },
+    {
+      "id": "gameshot",
+      "page": "juego",
+      "label": "Captura",
+      "icon": "📸",
+      "type": "keys",
+      "value": "win+alt+printscreen"
+    },
+    {
+      "id": "lock",
+      "page": "sistema",
+      "label": "Bloquear",
+      "icon": "🔒",
+      "type": "system",
+      "value": "lock"
+    },
+    {
+      "id": "monitoroff",
+      "page": "sistema",
+      "label": "Apagar pantalla",
+      "icon": "🌑",
+      "type": "system",
+      "value": "monitor_off"
+    },
+    {
+      "id": "sleep",
+      "page": "sistema",
+      "label": "Suspender",
+      "icon": "🌙",
+      "type": "system",
+      "value": "sleep",
+      "confirm": true
+    },
+    {
+      "id": "restart",
+      "page": "sistema",
+      "label": "Reiniciar",
+      "icon": "🔄",
+      "type": "system",
+      "value": "restart",
+      "confirm": true
+    },
+    {
+      "id": "shutdown",
+      "page": "sistema",
+      "label": "Apagar",
+      "icon": "⏻",
+      "type": "system",
+      "value": "shutdown",
+      "confirm": true
+    },
+    {
+      "id": "cancelshutdown",
+      "page": "sistema",
+      "label": "Cancelar apagado",
+      "icon": "✋",
+      "type": "system",
+      "value": "cancel_shutdown"
+    },
+    {
+      "id": "settings",
+      "page": "sistema",
+      "label": "Configuración",
+      "icon": "⚙️",
+      "type": "open",
+      "value": "ms-settings:"
+    },
+    {
+      "id": "calc",
+      "page": "sistema",
+      "label": "Calculadora",
+      "icon": "🧮",
+      "type": "run",
+      "value": [
+        "calc.exe"
+      ]
+    }
+  ],
+  "version": 3,
+  "allowed_ips": [
+    "192.168.1.X"
+  ],
+  "voice": true
+}

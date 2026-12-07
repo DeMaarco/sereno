@@ -1,0 +1,358 @@
+"""Always-on wake word for the panel: listens to the PC's default microphone with Vosk, fully offline.
+
+A tiny grammar recognizer (only the wake word) runs all the time because it is cheap and rarely
+fires by mistake; the full Spanish recognizer only runs for a few seconds after the wake word.
+"""
+import collections
+import ctypes
+import json
+import os
+import re
+import threading
+import time
+from ctypes import wintypes
+
+RATE = 16000
+CHUNK = RATE // 10 * 2  # 100 ms of 16-bit mono audio
+WAVE_MAPPER = 0xFFFFFFFF
+WHDR_DONE = 1
+winmm = ctypes.windll.winmm
+
+
+class WAVEFORMATEX(ctypes.Structure):
+    _fields_ = [("wFormatTag", wintypes.WORD), ("nChannels", wintypes.WORD), ("nSamplesPerSec", wintypes.DWORD),
+                ("nAvgBytesPerSec", wintypes.DWORD), ("nBlockAlign", wintypes.WORD), ("wBitsPerSample", wintypes.WORD),
+                ("cbSize", wintypes.WORD)]
+
+
+class WAVEHDR(ctypes.Structure):
+    _fields_ = [("lpData", ctypes.c_void_p), ("dwBufferLength", wintypes.DWORD), ("dwBytesRecorded", wintypes.DWORD),
+                ("dwUser", ctypes.c_size_t), ("dwFlags", wintypes.DWORD), ("dwLoops", wintypes.DWORD),
+                ("lpNext", ctypes.c_void_p), ("reserved", ctypes.c_size_t)]
+
+
+winmm.waveInOpen.argtypes = [ctypes.POINTER(ctypes.c_void_p), wintypes.UINT, ctypes.POINTER(WAVEFORMATEX),
+                             ctypes.c_size_t, ctypes.c_size_t, wintypes.DWORD]
+for _name in ("waveInPrepareHeader", "waveInUnprepareHeader", "waveInAddBuffer"):
+    getattr(winmm, _name).argtypes = [ctypes.c_void_p, ctypes.POINTER(WAVEHDR), wintypes.UINT]
+for _name in ("waveInStart", "waveInStop", "waveInReset", "waveInClose"):
+    getattr(winmm, _name).argtypes = [ctypes.c_void_p]
+
+
+class WAVEINCAPS(ctypes.Structure):
+    _fields_ = [("wMid", wintypes.WORD), ("wPid", wintypes.WORD), ("vDriverVersion", wintypes.UINT),
+                ("szPname", ctypes.c_wchar * 32), ("dwFormats", wintypes.DWORD), ("wChannels", wintypes.WORD),
+                ("wReserved1", wintypes.WORD)]
+
+
+def microphones():
+    out = []
+    for i in range(winmm.waveInGetNumDevs()):
+        caps = WAVEINCAPS()
+        if not winmm.waveInGetDevCapsW(i, ctypes.byref(caps), ctypes.sizeof(caps)):
+            out.append((i, caps.szPname))
+    return out
+
+
+# The Windows default was the DualSense controller's built-in mic, which made Whisper mishear half the commands.
+MIC_RANK = [("fifine", 0), ("yeti", 0), ("rode", 0), ("quadcast", 0), ("seiren", 0), ("wave", 0),
+            ("dualsense", 3), ("camera", 3), ("webcam", 3), ("cam", 3)]
+
+
+def pick_microphone(wanted=None):
+    """(waveIn index, name): the configured one by name if given, else the best-looking one."""
+    mics = microphones()
+    if wanted:
+        for i, name in mics:
+            if wanted.lower() in name.lower():
+                return i, name
+    def rank(mic):
+        name = mic[1].lower()
+        return next((r for key, r in MIC_RANK if key in name), 1 if "headset" not in name else 2)
+    return min(mics, key=rank) if mics else (WAVE_MAPPER, "predeterminado")
+
+
+class Microphone:
+    """A Windows microphone through the old waveIn API: in every Windows, no audio packages needed."""
+
+    def __init__(self, device=WAVE_MAPPER, buffers=6):
+        fmt = WAVEFORMATEX(1, 1, RATE, RATE * 2, 2, 16, 0)
+        self.handle = ctypes.c_void_p()
+        err = winmm.waveInOpen(ctypes.byref(self.handle), device, ctypes.byref(fmt), 0, 0, 0)
+        if err:
+            raise OSError("No hay micrófono disponible (waveIn %d)" % err)
+        self.bufs, self.hdrs = [], []
+        for _ in range(buffers):
+            buf = ctypes.create_string_buffer(CHUNK)
+            hdr = WAVEHDR(ctypes.cast(buf, ctypes.c_void_p), CHUNK, 0, 0, 0, 0, None, 0)
+            winmm.waveInPrepareHeader(self.handle, ctypes.byref(hdr), ctypes.sizeof(WAVEHDR))
+            winmm.waveInAddBuffer(self.handle, ctypes.byref(hdr), ctypes.sizeof(WAVEHDR))
+            self.bufs.append(buf)
+            self.hdrs.append(hdr)
+        winmm.waveInStart(self.handle)
+        self.next = 0
+
+    def read(self, timeout=2.0):
+        hdr, buf = self.hdrs[self.next], self.bufs[self.next]
+        deadline = time.time() + timeout
+        while not hdr.dwFlags & WHDR_DONE:
+            if time.time() > deadline:
+                raise OSError("El micrófono dejó de enviar audio")
+            time.sleep(0.02)
+        data = buf.raw[:hdr.dwBytesRecorded]
+        hdr.dwFlags &= ~WHDR_DONE
+        hdr.dwBytesRecorded = 0
+        winmm.waveInAddBuffer(self.handle, ctypes.byref(hdr), ctypes.sizeof(WAVEHDR))
+        self.next = (self.next + 1) % len(self.hdrs)
+        return data
+
+    def close(self):
+        winmm.waveInReset(self.handle)
+        for hdr in self.hdrs:
+            winmm.waveInUnprepareHeader(self.handle, ctypes.byref(hdr), ctypes.sizeof(WAVEHDR))
+        winmm.waveInClose(self.handle)
+
+
+class Whisper:
+    """Accurate transcription of the few seconds after the wake word. Vosk's small model is cheap enough to listen
+    all day but gets too many command words wrong; Whisper is too heavy to listen all day but only runs on demand."""
+
+    def __init__(self, root, size="small"):
+        self.model = None
+        self.status = "cargando"
+        threading.Thread(target=self._load, args=(root, size), daemon=True).start()
+
+    def _load(self, root, size):
+        try:
+            from faster_whisper import WhisperModel
+            self.model = WhisperModel(size, device="cpu", compute_type="int8", cpu_threads=4, download_root=root)
+            self.status = "listo"
+        except Exception as exc:
+            self.status = "no disponible: %s" % exc
+
+    def __call__(self, pcm, prompt=None):
+        if not self.model:
+            return ""
+        import numpy
+        audio = numpy.frombuffer(pcm, dtype=numpy.int16).astype(numpy.float32) / 32768.0
+        segments, _ = self.model.transcribe(audio, language="es", beam_size=3, initial_prompt=prompt, vad_filter=True,
+                                            condition_on_previous_text=False, without_timestamps=True)
+        return " ".join(s.text.strip() for s in segments).strip()
+
+
+class Listener:
+    """Runs in a background thread. on_wake() fires when the wake word is heard, on_command(texts) with what followed
+    (the recognizer's alternatives, most likely first)."""
+
+    def __init__(self, model_dir, on_wake, on_command, on_idle, wake_word="jarvis", enabled=lambda: True, debug_wav=None,
+                 transcribe=None, wake_enabled=lambda: True, mic=lambda: None):
+        self.model_dir, self.wake_word, self.debug_wav, self.audio = model_dir, wake_word, debug_wav, []
+        self.transcribe, self.wake_enabled, self.mic = transcribe, wake_enabled, mic
+        self.armed, self.followup, self.cancelled = None, False, False
+        self.on_wake, self.on_command, self.on_idle, self.enabled = on_wake, on_command, on_idle, enabled
+        self.status = "arrancando"
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def listen_now(self, delay=0.0, timeout=7.0, followup=False):
+        """Captures a command without the wake word: a button press, or the next turn of a conversation once the
+        reply has been spoken (delay) so the microphone doesn't hear Jarvis himself."""
+        self.cancelled = False
+        self.armed = (time.time() + delay, timeout, followup)
+
+    def cancel(self):
+        self.armed, self.cancelled = None, True
+
+    def _run(self):
+        try:
+            import vosk
+        except ImportError:
+            self.status = "falta vosk (pip install vosk)"
+            return
+        if not os.path.isdir(self.model_dir):
+            self.status = "falta el modelo de voz en %s" % self.model_dir
+            return
+        vosk.SetLogLevel(-1)
+        model = vosk.Model(self.model_dir)
+        while True:
+            if not self.enabled():
+                self.status = "apagado"
+                time.sleep(0.3)
+                continue
+            mic = None
+            try:
+                index, name = pick_microphone(self.mic())
+                mic = Microphone(index)
+                self.status = "escuchando (%s)" % name
+                self._loop(vosk, model, mic)
+                self.status = "apagado"
+            except Exception as exc:
+                self.status = "error: %s" % exc
+                time.sleep(3)
+            finally:
+                if mic:
+                    mic.close()
+
+    def _wake_recognizer(self, vosk, model):
+        # Grammar mode reports conf ~1.0 for anything vaguely similar, so similar-sounding decoys have to absorb
+        # those words instead ("Travis" fired the wake word in tests).
+        decoys = [w for w in ("travis", "davis") if w != self.wake_word]
+        rec = vosk.KaldiRecognizer(model, RATE, json.dumps([self.wake_word] + decoys + ["[unk]"]))
+        rec.SetWords(True)
+        return rec
+
+    def _loop(self, vosk, model, mic):
+        wake = self._wake_recognizer(vosk, model)
+        fed = 0
+        recent = collections.deque()  # (byte offset in the wake stream, chunk) for the last few seconds
+        cmd, cmd_until = None, 0.0
+        while self.enabled():
+            data = mic.read()
+            if cmd is not None and self.cancelled:
+                self.cancelled = False
+                cmd, wake, fed = None, self._wake_recognizer(vosk, model), 0
+                recent.clear()
+                continue
+            if cmd is None:
+                armed = self.armed
+                if armed and time.time() >= armed[0]:
+                    self.armed, self.followup = None, armed[2]
+                    self.on_wake(armed[2])
+                    cmd = self._command_recognizer(vosk, model)
+                    cmd_until = time.time() + armed[1]
+                    continue
+                if armed or not self.wake_enabled():
+                    continue
+                recent.append((fed, data))
+                fed += len(data)
+                while recent and recent[0][0] < fed - RATE * 2 * 8:
+                    recent.popleft()
+                if not wake.AcceptWaveform(data):
+                    continue
+                words = json.loads(wake.Result()).get("result", [])
+                hit = next((w for w in words if w["word"] == self.wake_word), None)
+                if not hit:
+                    continue
+                self.followup = False
+                self.on_wake(False)
+                cmd = self._command_recognizer(vosk, model)
+                cmd_until = time.time() + 7
+                # Whatever was said right after the wake word ("Jarvis, pon música") is already buffered: replay it.
+                start = int(hit["end"] * RATE * 2)
+                start -= start % 2
+                done = False
+                for offset, chunk in recent:
+                    if offset + len(chunk) <= start:
+                        continue
+                    piece = chunk[max(0, start - offset):]
+                    self.audio.append(piece)
+                    if cmd.AcceptWaveform(piece) and self._finish(cmd, final=False):
+                        done = True
+                        break
+                if done:
+                    cmd, wake, fed = None, self._wake_recognizer(vosk, model), 0
+                    recent.clear()
+                continue
+            self.audio.append(data)
+            finished = cmd.AcceptWaveform(data) and self._finish(cmd, final=False)
+            # Someone still mid-sentence at the deadline gets a few more seconds instead of being cut off.
+            if not finished and time.time() > cmd_until and not (
+                    time.time() < cmd_until + 8 and json.loads(cmd.PartialResult()).get("partial")):
+                self._finish(cmd, final=True)
+                finished = True
+            if finished:
+                cmd, wake, fed = None, self._wake_recognizer(vosk, model), 0
+                recent.clear()
+
+    def _command_recognizer(self, vosk, model):
+        self.audio = []
+        rec = vosk.KaldiRecognizer(model, RATE)
+        # The small model often gets one word wrong; the caller picks the first alternative the assistant understands.
+        rec.SetMaxAlternatives(5)
+        return rec
+
+    def _finish(self, rec, final):
+        result = json.loads(rec.FinalResult() if final else rec.Result())
+        texts = []
+        for alt in result.get("alternatives") or [result]:
+            text = alt.get("text", "").strip()
+            if text.startswith(self.wake_word):
+                text = text[len(self.wake_word):].strip()
+            if text and text not in texts:
+                texts.append(text)
+        if not texts:
+            if final:
+                self._save_audio()
+                self.on_idle(self.followup)
+            return final
+        self._save_audio()
+        if self.transcribe:
+            try:
+                better = self.transcribe(b"".join(self.audio))
+            except Exception:
+                better = ""
+            better = re.sub(r"^\W*%s\W*" % re.escape(self.wake_word), "", better, flags=re.I).strip()
+            if better and better not in texts:
+                texts.insert(0, better)
+        self.on_command(texts)
+        return True
+
+    def _save_audio(self):
+        if not self.debug_wav:
+            return
+        try:
+            import wave
+            with wave.open(self.debug_wav, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(RATE)
+                w.writeframes(b"".join(self.audio))
+        except OSError:
+            pass
+
+
+class Speaker:
+    """Neural Spanish voice (Kokoro) for the replies. Optional: without the package or the model files the phone falls
+    back to its own built-in voice."""
+
+    def __init__(self, root, voice="em_alex", speed=1.05, threads=4):
+        self.voice, self.speed, self.tts, self.status = voice, speed, None, "cargando"
+        self.lock = threading.Lock()
+        threading.Thread(target=self._load, args=(root, threads), daemon=True).start()
+
+    def _load(self, root, threads):
+        try:
+            import onnxruntime
+            from kokoro_onnx import Kokoro
+        except ImportError:
+            self.status = "sin kokoro (voz del móvil)"
+            return
+        model, voices = os.path.join(root, "kokoro-v1.0.onnx"), os.path.join(root, "voices-v1.0.bin")
+        if not (os.path.exists(model) and os.path.exists(voices)):
+            self.status = "faltan los ficheros de la voz en %s" % root
+            return
+        try:
+            # Capped so a reply spoken mid-game doesn't take every core from the game.
+            opts = onnxruntime.SessionOptions()
+            opts.intra_op_num_threads = threads
+            session = onnxruntime.InferenceSession(model, opts, providers=["CPUExecutionProvider"])
+            self.tts = Kokoro.from_session(session, voices)
+            self.status = "listo (%s)" % self.voice
+        except Exception as exc:
+            self.status = "no disponible: %s" % exc
+
+    def __call__(self, text):
+        """Returns (wav bytes, seconds) or None when there is no voice."""
+        if not self.tts or not text:
+            return None
+        import io
+        import wave
+        import numpy as np
+        with self.lock:
+            samples, rate = self.tts.create(text, voice=self.voice, speed=self.speed, lang="es")
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes((np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes())
+        return buf.getvalue(), len(samples) / float(rate)

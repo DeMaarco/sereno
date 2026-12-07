@@ -1,0 +1,8 @@
+# Secrets (PIN, session tokens, allowed IPs) live only in the real config.
+panel-config.json
+models/
+data/
+__pycache__/
+*.pyc
+tests/harness/shots/
+*.wav

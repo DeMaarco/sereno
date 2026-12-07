@@ -1,0 +1,1704 @@
+import collections
+import ctypes
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from ctypes import wintypes
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, quote_plus
+
+import archivos
+import asistente
+import cerebro
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+CONFIG_PATH = os.path.join(BASE, "panel-config.json")
+STATIC = os.path.join(BASE, "web")
+CREATE_NO_WINDOW = 0x08000000
+CONFIG_VERSION = 3
+
+DEFAULT_ACTIONS = [
+    {"id": "prev", "page": "musica", "label": "Anterior", "icon": "⏮", "type": "keys", "value": "media_prev"},
+    {"id": "playpause", "page": "musica", "label": "Play / Pausa", "icon": "⏯", "type": "keys", "value": "media_play_pause"},
+    {"id": "next", "page": "musica", "label": "Siguiente", "icon": "⏭", "type": "keys", "value": "media_next"},
+    {"id": "mute", "page": "musica", "label": "Silenciar", "icon": "🔇", "type": "audio", "value": "mute_toggle"},
+    {"id": "mic", "page": "musica", "label": "Micrófono", "icon": "🎙️", "type": "audio", "value": "mic_toggle"},
+
+    {"id": "youtube", "page": "atajos", "label": "YouTube", "icon": "▶️", "type": "open", "value": "https://www.youtube.com"},
+    {"id": "spotify", "page": "atajos", "label": "Spotify", "icon": "🎧", "type": "open", "value": "spotify:"},
+    {"id": "discord", "page": "atajos", "label": "Discord", "icon": "💬", "type": "open", "value": "discord://"},
+    {"id": "browser", "page": "atajos", "label": "Navegador", "icon": "🌐", "type": "open", "value": "https://www.google.com"},
+    {"id": "explorer", "page": "atajos", "label": "Archivos", "icon": "📁", "type": "keys", "value": "win+e"},
+    {"id": "desktop", "page": "atajos", "label": "Escritorio", "icon": "🖥️", "type": "keys", "value": "win+d"},
+    {"id": "alttab", "page": "atajos", "label": "Cambiar ventana", "icon": "🔀", "type": "keys", "value": "alt+tab"},
+    {"id": "screenshot", "page": "atajos", "label": "Recorte", "icon": "✂️", "type": "keys", "value": "win+shift+s"},
+    {"id": "copy", "page": "atajos", "label": "Copiar", "icon": "📋", "type": "keys", "value": "ctrl+c"},
+    {"id": "paste", "page": "atajos", "label": "Pegar", "icon": "📌", "type": "keys", "value": "ctrl+v"},
+    {"id": "undo", "page": "atajos", "label": "Deshacer", "icon": "↩️", "type": "keys", "value": "ctrl+z"},
+    {"id": "taskmgr", "page": "atajos", "label": "Tareas", "icon": "📊", "type": "keys", "value": "ctrl+shift+esc"},
+
+    {"id": "steam", "page": "juego", "label": "Steam", "icon": "🎮", "type": "open", "value": "steam://open/main"},
+    {"id": "gamebar", "page": "juego", "label": "Game Bar", "icon": "🟩", "type": "keys", "value": "win+g"},
+    {"id": "clip", "page": "juego", "label": "Clip 30 s", "icon": "⏪", "type": "keys", "value": "win+alt+g"},
+    {"id": "record", "page": "juego", "label": "Grabar", "icon": "🔴", "type": "keys", "value": "win+alt+r"},
+    {"id": "gameshot", "page": "juego", "label": "Captura", "icon": "📸", "type": "keys", "value": "win+alt+printscreen"},
+
+    {"id": "lock", "page": "sistema", "label": "Bloquear", "icon": "🔒", "type": "system", "value": "lock"},
+    {"id": "monitoroff", "page": "sistema", "label": "Apagar pantalla", "icon": "🌑", "type": "system", "value": "monitor_off"},
+    {"id": "sleep", "page": "sistema", "label": "Suspender", "icon": "🌙", "type": "system", "value": "sleep", "confirm": True},
+    {"id": "restart", "page": "sistema", "label": "Reiniciar", "icon": "🔄", "type": "system", "value": "restart", "confirm": True},
+    {"id": "shutdown", "page": "sistema", "label": "Apagar", "icon": "⏻", "type": "system", "value": "shutdown", "confirm": True},
+    {"id": "cancelshutdown", "page": "sistema", "label": "Cancelar apagado", "icon": "✋", "type": "system", "value": "cancel_shutdown"},
+    {"id": "settings", "page": "sistema", "label": "Configuración", "icon": "⚙️", "type": "open", "value": "ms-settings:"},
+    {"id": "calc", "page": "sistema", "label": "Calculadora", "icon": "🧮", "type": "run", "value": ["calc.exe"]},
+]
+
+VK = {
+    "ctrl": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B, "tab": 0x09, "esc": 0x1B, "enter": 0x0D,
+    "space": 0x20, "backspace": 0x08, "delete": 0x2E, "home": 0x24, "end": 0x23, "pageup": 0x21,
+    "pagedown": 0x22, "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "printscreen": 0x2C,
+    "volume_mute": 0xAD, "volume_down": 0xAE, "volume_up": 0xAF, "media_next": 0xB0,
+    "media_prev": 0xB1, "media_stop": 0xB2, "media_play_pause": 0xB3,
+}
+VK.update({chr(c): c - 32 for c in range(ord("a"), ord("z") + 1)})
+VK.update({str(d): 0x30 + d for d in range(10)})
+VK.update({"f%d" % n: 0x6F + n for n in range(1, 13)})
+EXTENDED = {0x2E, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x5B, 0x2C} | set(range(0xAD, 0xB4))
+
+user32 = ctypes.windll.user32
+kernel32 = ctypes.windll.kernel32
+ole32 = ctypes.windll.ole32
+kernel32.GetTickCount64.restype = ctypes.c_ulonglong
+
+
+def load_config():
+    if os.path.exists(CONFIG_PATH):
+        # utf-8-sig: Notepad and PowerShell 5.1 save JSON with a BOM.
+        with open(CONFIG_PATH, encoding="utf-8-sig") as f:
+            cfg = json.load(f)
+    else:
+        cfg = {}
+    changed = False
+    defaults = {"port": 8800, "pin": "%06d" % secrets.randbelow(1000000), "tokens": [], "actions": DEFAULT_ACTIONS}
+    for key, value in defaults.items():
+        if key not in cfg:
+            cfg[key] = value
+            changed = True
+    if cfg.get("version", 1) < CONFIG_VERSION:
+        cfg["actions"] = DEFAULT_ACTIONS
+        cfg["version"] = CONFIG_VERSION
+        changed = True
+    if changed:
+        save_config(cfg)
+    return cfg
+
+
+def save_config(cfg):
+    tmp = CONFIG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, CONFIG_PATH)
+
+
+# ---------- Windows audio (Core Audio through raw COM vtables, so no extra packages are needed) ----------
+
+class GUID(ctypes.Structure):
+    _fields_ = [("Data1", ctypes.c_ulong), ("Data2", ctypes.c_ushort), ("Data3", ctypes.c_ushort), ("Data4", ctypes.c_ubyte * 8)]
+
+
+def _guid(text):
+    g = GUID()
+    ole32.CLSIDFromString(ctypes.c_wchar_p("{%s}" % text), ctypes.byref(g))
+    return g
+
+
+CLSID_MMDeviceEnumerator = _guid("BCDE0395-E52F-467C-8E3D-C4579291692E")
+IID_IMMDeviceEnumerator = _guid("A95664D2-9614-4F35-A746-DE8DB63617E6")
+IID_IAudioEndpointVolume = _guid("5CDF2C82-841E-4546-9722-0CF74078229A")
+RENDER, CAPTURE = 0, 1
+
+
+def _vcall(obj, index, argtypes, *args):
+    vtable = ctypes.cast(ctypes.c_void_p(obj), ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    fn = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *argtypes)(vtable[index])
+    hr = fn(obj, *args)
+    if hr < 0:
+        raise OSError("COM error 0x%08X" % (hr & 0xFFFFFFFF))
+    return hr
+
+
+def _with_endpoint(flow, work):
+    init = ole32.CoInitializeEx(None, 0)
+    enum, dev, vol = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    try:
+        hr = ole32.CoCreateInstance(ctypes.byref(CLSID_MMDeviceEnumerator), None, 23,
+                                    ctypes.byref(IID_IMMDeviceEnumerator), ctypes.byref(enum))
+        if hr < 0:
+            return None
+        try:
+            _vcall(enum.value, 4, (ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)), flow, 1, ctypes.byref(dev))
+        except OSError:
+            return None
+        _vcall(dev.value, 3, (ctypes.POINTER(GUID), ctypes.c_uint, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)),
+               ctypes.byref(IID_IAudioEndpointVolume), 23, None, ctypes.byref(vol))
+        return work(vol.value)
+    finally:
+        for obj in (vol, dev, enum):
+            if obj.value:
+                _vcall(obj.value, 2, ())
+        if init >= 0:
+            ole32.CoUninitialize()
+
+
+def _get_level(vol):
+    level = ctypes.c_float()
+    _vcall(vol, 9, (ctypes.POINTER(ctypes.c_float),), ctypes.byref(level))
+    return level.value
+
+
+def _get_mute(vol):
+    muted = ctypes.c_int()
+    _vcall(vol, 15, (ctypes.POINTER(ctypes.c_int),), ctypes.byref(muted))
+    return bool(muted.value)
+
+
+def audio_state():
+    out = _with_endpoint(RENDER, lambda v: (round(_get_level(v) * 100), _get_mute(v)))
+    mic = _with_endpoint(CAPTURE, _get_mute)
+    return {"volume": out[0] if out else None, "muted": out[1] if out else None, "mic_muted": mic}
+
+
+def set_volume(percent):
+    level = max(0.0, min(1.0, percent / 100.0))
+
+    def work(v):
+        _vcall(v, 7, (ctypes.c_float, ctypes.c_void_p), level, None)
+        if level > 0 and _get_mute(v):
+            _vcall(v, 14, (ctypes.c_int, ctypes.c_void_p), 0, None)
+        return True
+    if _with_endpoint(RENDER, work) is None:
+        raise ValueError("No hay altavoces o auriculares activos")
+
+
+def toggle_mute(flow):
+    def work(v):
+        new = 0 if _get_mute(v) else 1
+        _vcall(v, 14, (ctypes.c_int, ctypes.c_void_p), new, None)
+        return True
+    if _with_endpoint(flow, work) is None:
+        raise ValueError("No hay micrófono" if flow == CAPTURE else "No hay altavoces o auriculares activos")
+
+
+def set_mute(flow, on):
+    def work(v):
+        _vcall(v, 14, (ctypes.c_int, ctypes.c_void_p), 1 if on else 0, None)
+        return True
+    if _with_endpoint(flow, work) is None:
+        raise ValueError("No hay micrófono" if flow == CAPTURE else "No hay altavoces o auriculares activos")
+
+
+# ---------- Output devices and per-app volume ----------
+
+# IPolicyConfig is undocumented but is what the Windows sound settings use to change the default device.
+CLSID_PolicyConfig = _guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9")
+IID_IPolicyConfig = _guid("F8679F50-850A-41CF-9C72-430F290290C8")
+IID_IAudioSessionManager2 = _guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F")
+IID_IAudioSessionControl2 = _guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D")
+IID_ISimpleAudioVolume = _guid("87CE5498-68D6-44E5-9215-6DA47EF883D8")
+ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+
+
+class PROPERTYKEY(ctypes.Structure):
+    _fields_ = [("fmtid", GUID), ("pid", wintypes.DWORD)]
+
+
+class PROPVARIANT(ctypes.Structure):
+    _fields_ = [("vt", ctypes.c_ushort), ("r1", ctypes.c_ushort), ("r2", ctypes.c_ushort), ("r3", ctypes.c_ushort),
+                ("val", ctypes.c_void_p), ("pad", ctypes.c_void_p)]
+
+
+PKEY_FriendlyName = PROPERTYKEY(_guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), 14)
+APP_NAMES = {"chrome.exe": "Chrome", "msedge.exe": "Edge", "firefox.exe": "Firefox", "spotify.exe": "Spotify",
+             "discord.exe": "Discord", "steam.exe": "Steam", "steamwebhelper.exe": "Steam", "brave.exe": "Brave",
+             "opera.exe": "Opera", "opera_gx.exe": "Opera GX", "vlc.exe": "VLC", "teams.exe": "Teams",
+             "ms-teams.exe": "Teams", "whatsapp.exe": "WhatsApp", "obs64.exe": "OBS"}
+
+
+def _release(*objs):
+    for obj in objs:
+        if obj.value:
+            _vcall(obj.value, 2, ())
+            obj.value = None
+
+
+def _with_enumerator(work):
+    init = ole32.CoInitializeEx(None, 0)
+    enum = ctypes.c_void_p()
+    try:
+        if ole32.CoCreateInstance(ctypes.byref(CLSID_MMDeviceEnumerator), None, 23,
+                                  ctypes.byref(IID_IMMDeviceEnumerator), ctypes.byref(enum)) < 0:
+            return None
+        return work(enum.value)
+    finally:
+        _release(enum)
+        if init >= 0:
+            ole32.CoUninitialize()
+
+
+def _device_id(dev):
+    p = ctypes.c_void_p()
+    _vcall(dev, 5, (ctypes.POINTER(ctypes.c_void_p),), ctypes.byref(p))
+    try:
+        return ctypes.wstring_at(p.value)
+    finally:
+        ole32.CoTaskMemFree(p)
+
+
+def _device_name(dev):
+    store = ctypes.c_void_p()
+    _vcall(dev, 4, (wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)), 0, ctypes.byref(store))
+    try:
+        pv = PROPVARIANT()
+        _vcall(store.value, 5, (ctypes.POINTER(PROPERTYKEY), ctypes.POINTER(PROPVARIANT)),
+               ctypes.byref(PKEY_FriendlyName), ctypes.byref(pv))
+        name = ctypes.wstring_at(pv.val) if pv.vt == 31 and pv.val else ""
+        ole32.PropVariantClear(ctypes.byref(pv))
+        return name
+    finally:
+        _release(store)
+
+
+def output_devices():
+    def work(enum):
+        default, coll = ctypes.c_void_p(), ctypes.c_void_p()
+        default_id = None
+        try:
+            _vcall(enum, 4, (ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)), RENDER, 1, ctypes.byref(default))
+            default_id = _device_id(default.value)
+        except OSError:
+            pass
+        finally:
+            _release(default)
+        out = []
+        _vcall(enum, 3, (ctypes.c_int, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)), RENDER, 1, ctypes.byref(coll))
+        try:
+            count = wintypes.UINT()
+            _vcall(coll.value, 3, (ctypes.POINTER(wintypes.UINT),), ctypes.byref(count))
+            for i in range(count.value):
+                dev = ctypes.c_void_p()
+                _vcall(coll.value, 4, (wintypes.UINT, ctypes.POINTER(ctypes.c_void_p)), i, ctypes.byref(dev))
+                try:
+                    did = _device_id(dev.value)
+                    name = _device_name(dev.value)
+                    item = {"id": did, "name": name, "default": did == default_id}
+                    item.update(device_info(name))
+                    out.append(item)
+                finally:
+                    _release(dev)
+        finally:
+            _release(coll)
+        return out
+    return _with_enumerator(work) or []
+
+
+def set_output_device(device_id):
+    if device_id not in [d["id"] for d in output_devices()]:
+        raise ValueError("Ese dispositivo ya no está conectado")
+    init = ole32.CoInitializeEx(None, 0)
+    policy = ctypes.c_void_p()
+    try:
+        hr = ole32.CoCreateInstance(ctypes.byref(CLSID_PolicyConfig), None, 23, ctypes.byref(IID_IPolicyConfig), ctypes.byref(policy))
+        if hr < 0:
+            raise OSError("No se puede cambiar la salida de audio")
+        for role in (0, 1, 2):
+            _vcall(policy.value, 13, (ctypes.c_wchar_p, ctypes.c_int), device_id, role)
+    finally:
+        _release(policy)
+        if init >= 0:
+            ole32.CoUninitialize()
+
+
+def _each_session(enum, fn):
+    """Calls fn(pid, simple_volume, state) for every audio session of the default output device."""
+    dev, mgr, sessions = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    try:
+        try:
+            _vcall(enum, 4, (ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)), RENDER, 1, ctypes.byref(dev))
+        except OSError:
+            return
+        _vcall(dev.value, 3, (ctypes.POINTER(GUID), ctypes.c_uint, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)),
+               ctypes.byref(IID_IAudioSessionManager2), 23, None, ctypes.byref(mgr))
+        _vcall(mgr.value, 5, (ctypes.POINTER(ctypes.c_void_p),), ctypes.byref(sessions))
+        count = ctypes.c_int()
+        _vcall(sessions.value, 3, (ctypes.POINTER(ctypes.c_int),), ctypes.byref(count))
+        for i in range(count.value):
+            ctl, ctl2, vol = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+            try:
+                _vcall(sessions.value, 4, (ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)), i, ctypes.byref(ctl))
+                qi = (ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p))
+                _vcall(ctl.value, 0, qi, ctypes.byref(IID_IAudioSessionControl2), ctypes.byref(ctl2))
+                _vcall(ctl.value, 0, qi, ctypes.byref(IID_ISimpleAudioVolume), ctypes.byref(vol))
+                state = ctypes.c_int()
+                _vcall(ctl.value, 3, (ctypes.POINTER(ctypes.c_int),), ctypes.byref(state))
+                pid = wintypes.DWORD()
+                _vcall(ctl2.value, 14, (ctypes.POINTER(wintypes.DWORD),), ctypes.byref(pid))
+                fn(pid.value, vol.value, state.value)
+            except OSError:
+                continue
+            finally:
+                _release(vol, ctl2, ctl)
+    finally:
+        _release(sessions, mgr, dev)
+
+
+GENERIC_OUTPUTS = ("speakers", "altavoces", "auriculares", "headphones", "headset", "auricular")
+
+
+def device_info(name):
+    """Readable label and kind: Windows names are like "Speakers (2- HyperX Cloud ...)" or "1 - ASUS VG249 (AMD HD Audio)"."""
+    m = re.match(r"^(.*?) \((.*)\)$", name)
+    outer, inner = (m.group(1), m.group(2)) if m else (name, "")
+    generic = outer.strip().lower() in GENERIC_OUTPUTS
+    label = re.sub(r"^\d+\s*-\s*", "", inner if generic and inner else outer)
+    # "HyperX Cloud Stinger Core (Wireless) – PS" -> "HyperX Cloud Stinger Core": the tail is driver noise.
+    label = re.sub(r"\s*\([^)]*\)|\s+[–-]\s+.*$", "", label).strip()
+    low = name.lower()
+    if re.search(r"dualsense|controller|xbox|mando", low):
+        kind = "pad"
+    elif re.search(r"hyperx|headset|headphone|auricular|cloud|arctis|kraken|buds|airpods|cascos", low):
+        kind = "headset"
+    elif not generic or re.search(r"hdmi|displayport|high definition audio device", low):
+        kind = "monitor"
+    else:
+        kind = "speaker"
+    return {"label": label or name, "kind": kind}
+
+
+_app_names = {}
+version = ctypes.windll.version
+
+
+def _file_description(path):
+    size = version.GetFileVersionInfoSizeW(path, None)
+    if not size:
+        return ""
+    buf = ctypes.create_string_buffer(size)
+    if not version.GetFileVersionInfoW(path, 0, size, buf):
+        return ""
+    ptr, length = ctypes.c_void_p(), wintypes.UINT()
+    if not version.VerQueryValueW(buf, "\\VarFileInfo\\Translation", ctypes.byref(ptr), ctypes.byref(length)) or length.value < 4:
+        return ""
+    lang, codepage = ctypes.cast(ptr, ctypes.POINTER(ctypes.c_ushort))[0:2]
+    key = "\\StringFileInfo\\%04x%04x\\FileDescription" % (lang, codepage)
+    if not version.VerQueryValueW(buf, key, ctypes.byref(ptr), ctypes.byref(length)) or not length.value:
+        return ""
+    return ctypes.wstring_at(ptr.value).strip()
+
+
+def app_label(exe, pid=0):
+    if exe in APP_NAMES:
+        return APP_NAMES[exe]
+    if exe not in _app_names:
+        desc = ""
+        handle = kernel32.OpenProcess(0x1000, False, pid) if pid else None
+        if handle:
+            buf = ctypes.create_unicode_buffer(520)
+            size = wintypes.DWORD(520)
+            if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                desc = _file_description(buf.value)
+            kernel32.CloseHandle(handle)
+        # Some games leave FileDescription empty or put the engine name there; fall back to a cleaned exe name.
+        if not desc or len(desc) > 32 or re.search(r"(?i)shipping|launcher|helper|host", desc):
+            desc = re.sub(r"(?i)(-win64)?-shipping|-win64|win64|\.exe$", "", exe).replace("_", " ").strip().capitalize()
+        _app_names[exe] = desc
+    return _app_names[exe]
+
+
+def audio_apps():
+    apps = {}
+
+    def each(pid, vol, state):
+        exe = _process_name(pid) if pid else ""
+        # State 2 = expired session; pid 0 = Windows system sounds.
+        if not exe or state == 2 or re.search(r"(?i)overlay|crashpad|crashhandler", exe):
+            return
+        level, muted = ctypes.c_float(), ctypes.c_int()
+        _vcall(vol, 4, (ctypes.POINTER(ctypes.c_float),), ctypes.byref(level))
+        _vcall(vol, 6, (ctypes.POINTER(ctypes.c_int),), ctypes.byref(muted))
+        app = apps.get(exe)
+        if app is None:
+            apps[exe] = {"app": exe, "name": app_label(exe, pid), "volume": round(level.value * 100),
+                         "muted": bool(muted.value), "active": state == 1}
+        else:
+            app["active"] = app["active"] or state == 1
+    _with_enumerator(lambda enum: _each_session(enum, each))
+    return sorted(apps.values(), key=lambda a: (not a["active"], a["name"].lower()))
+
+
+def set_app_volume(exe, level=None, mute=None, delta=None):
+    found = []
+
+    def each(pid, vol, state):
+        if not pid or _process_name(pid) != exe:
+            return
+        new = level
+        if delta is not None:
+            cur = ctypes.c_float()
+            _vcall(vol, 4, (ctypes.POINTER(ctypes.c_float),), ctypes.byref(cur))
+            new = cur.value * 100 + delta
+        if new is not None:
+            _vcall(vol, 3, (ctypes.c_float, ctypes.c_void_p), max(0.0, min(1.0, new / 100.0)), None)
+        if mute is not None:
+            _vcall(vol, 5, (ctypes.c_int, ctypes.c_void_p), 1 if mute else 0, None)
+        found.append(pid)
+    _with_enumerator(lambda enum: _each_session(enum, each))
+    if not found:
+        raise ValueError("Esa app ya no tiene sonido abierto")
+
+
+# ---------- What is playing (from window titles: cheap and needs no extra packages) ----------
+
+EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "opera_gx.exe", "vivaldi.exe", "arc.exe"}
+_proc_names = {}
+
+
+def _process_name(pid):
+    if pid in _proc_names:
+        return _proc_names[pid]
+    name = ""
+    handle = kernel32.OpenProcess(0x1000, False, pid)
+    if handle:
+        buf = ctypes.create_unicode_buffer(520)
+        size = wintypes.DWORD(520)
+        if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+            name = os.path.basename(buf.value).lower()
+        kernel32.CloseHandle(handle)
+    if len(_proc_names) > 500:
+        _proc_names.clear()
+    _proc_names[pid] = name
+    return name
+
+
+def now_playing():
+    windows = []
+
+    def collect(hwnd, _):
+        if user32.IsWindowVisible(hwnd):
+            n = user32.GetWindowTextLengthW(hwnd)
+            if n:
+                buf = ctypes.create_unicode_buffer(n + 1)
+                user32.GetWindowTextW(hwnd, buf, n + 1)
+                pid = wintypes.DWORD()
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                windows.append((buf.value, pid.value))
+        return True
+
+    user32.EnumWindows(EnumWindowsProc(collect), 0)
+    youtube = None
+    for title, pid in windows:
+        if " - " not in title:
+            continue
+        name = _process_name(pid)
+        # Spotify only shows "Artist - Song" while playing; paused it shows "Spotify ...".
+        if name == "spotify.exe" and not title.lower().startswith("spotify"):
+            artist, _, song = title.partition(" - ")
+            return {"source": "Spotify", "title": song, "artist": artist}
+        if name in BROWSERS and youtube is None:
+            m = re.match(r"^(?:\(\d+\)\s*)?(.+?) - YouTube( Music)?(\s|$)", title)
+            if m:
+                youtube = {"source": "YouTube Music" if m.group(2) else "YouTube", "title": m.group(1), "artist": ""}
+    return youtube
+
+
+COVER_PATH = os.path.join(BASE, "data", "cover.img")
+
+
+class MediaWatcher:
+    """Keeps media.ps1 running: it reads Windows' media controls (title, artist, cover, progress) with no extra packages."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.data = None
+        self.seen_at = 0.0
+        os.makedirs(os.path.dirname(COVER_PATH), exist_ok=True)
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        script = os.path.join(BASE, "media.ps1")
+        while True:
+            try:
+                proc = subprocess.Popen(
+                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
+                     "-ParentPid", str(os.getpid()), "-CoverPath", COVER_PATH],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW,
+                    encoding="utf-8", errors="replace")
+                for line in proc.stdout:
+                    try:
+                        data = json.loads(line)
+                    except ValueError:
+                        continue
+                    with self.lock:
+                        self.data, self.seen_at = data, time.time()
+                proc.wait()
+            except Exception:
+                pass
+            time.sleep(5)
+
+    def current(self):
+        with self.lock:
+            if time.time() - self.seen_at > 5:
+                return None
+            return self.data
+
+
+def media_source(app, title):
+    low = (app or "").lower()
+    if "spotif" in low:
+        return "Spotify"
+    if any(b.split(".")[0] in low for b in BROWSERS):
+        win = now_playing()
+        if win and win["source"].startswith("YouTube"):
+            return win["source"]
+        return "Navegador"
+    name = low.split("!")[-1].split("_")[0].replace(".exe", "")
+    return name.split(".")[-1].capitalize() or "Reproduciendo"
+
+
+def playing_info():
+    m = MEDIA.current()
+    if m is None:
+        try:
+            return now_playing()
+        except Exception:
+            return None
+    if not m.get("title"):
+        return None
+    return {
+        "source": media_source(m.get("app"), m.get("title")),
+        "title": m.get("title"), "artist": m.get("artist", ""), "album": m.get("album", ""),
+        "status": m.get("status", ""), "position": m.get("position", 0), "duration": m.get("duration", 0),
+        "updated": m.get("updated", 0), "cover": m.get("cover"),
+    }
+
+
+# ---------- System stats ----------
+
+class MEMORYSTATUSEX(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD),
+        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+    ]
+
+
+def filetime_to_int(ft):
+    return (ft.dwHighDateTime << 32) | ft.dwLowDateTime
+
+
+def cpu_times():
+    idle, kernel, user = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
+    kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user))
+    return filetime_to_int(idle), filetime_to_int(kernel) + filetime_to_int(user)
+
+
+def net_bytes():
+    # netstat -e works without admin rights or extra packages; its "Bytes" row keeps that label in every language.
+    try:
+        out = subprocess.run(["netstat", "-e"], capture_output=True, text=True, timeout=5,
+                             creationflags=CREATE_NO_WINDOW).stdout
+    except Exception:
+        return None
+    for line in out.splitlines():
+        if line.strip().lower().startswith("bytes"):
+            nums = re.findall(r"\d+", line)
+            if len(nums) >= 2:
+                return int(nums[-2]), int(nums[-1])
+    return None
+
+
+class PDH_FMT(ctypes.Structure):
+    _fields_ = [("CStatus", wintypes.DWORD), ("pad", wintypes.DWORD), ("doubleValue", ctypes.c_double)]
+
+
+class PDH_ITEM(ctypes.Structure):
+    _fields_ = [("szName", ctypes.c_wchar_p), ("FmtValue", PDH_FMT)]
+
+
+def vram_total():
+    import winreg
+    best = 0
+    try:
+        key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                             r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}")
+    except OSError:
+        return 0
+    for i in range(16):
+        try:
+            sub = winreg.OpenKey(key, "%04d" % i)
+            value, _ = winreg.QueryValueEx(sub, "HardwareInformation.qwMemorySize")
+            best = max(best, value if isinstance(value, int) else int.from_bytes(value, "little"))
+        except OSError:
+            continue
+    return best
+
+
+class GpuMonitor:
+    """GPU load and VRAM from Windows performance counters (the same source as Task Manager), no drivers' tools needed."""
+
+    def __init__(self):
+        self.pdh = ctypes.windll.pdh
+        self.query, self.engine, self.memory = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+        self.ok = (self.pdh.PdhOpenQueryW(None, 0, ctypes.byref(self.query)) == 0 and
+                   self.pdh.PdhAddEnglishCounterW(self.query, r"\GPU Engine(*)\Utilization Percentage", 0, ctypes.byref(self.engine)) == 0 and
+                   self.pdh.PdhAddEnglishCounterW(self.query, r"\GPU Adapter Memory(*)\Dedicated Usage", 0, ctypes.byref(self.memory)) == 0)
+        self.total = vram_total()
+        if self.ok:
+            self.pdh.PdhCollectQueryData(self.query)
+
+    def _values(self, counter):
+        size, count = wintypes.DWORD(0), wintypes.DWORD(0)
+        self.pdh.PdhGetFormattedCounterArrayW(counter, 0x200, ctypes.byref(size), ctypes.byref(count), None)
+        if not size.value:
+            return []
+        buf = (ctypes.c_byte * size.value)()
+        if self.pdh.PdhGetFormattedCounterArrayW(counter, 0x200, ctypes.byref(size), ctypes.byref(count), buf) != 0:
+            return []
+        items = ctypes.cast(buf, ctypes.POINTER(PDH_ITEM))
+        return [(items[i].szName, items[i].FmtValue.doubleValue) for i in range(count.value)]
+
+    def sample(self):
+        if not self.ok or self.pdh.PdhCollectQueryData(self.query) != 0:
+            return None
+        # Task Manager shows the busiest engine type (3D, Copy, Video...) summed over all processes.
+        sums = {}
+        for name, value in self._values(self.engine):
+            m = re.search(r"luid_(\w+?)_phys_\d+_eng_\d+_engtype_(\w+)", name)
+            if m:
+                key = (m.group(1), m.group(2))
+                sums[key] = sums.get(key, 0.0) + value
+        vram = max([v for _, v in self._values(self.memory)] or [0])
+        return {"gpu": round(min(100.0, max(sums.values() or [0.0])), 1), "vram_used": int(vram), "vram_total": self.total}
+
+
+def _sensor_value(text):
+    m = re.search(r"-?\d+(?:[.,]\d+)?", text or "")
+    return float(m.group(0).replace(",", ".")) if m else None
+
+
+def lhm_temps():
+    """CPU/GPU temperature from LibreHardwareMonitor's web server, only if the user has it running."""
+    import urllib.request
+    with urllib.request.urlopen("http://127.0.0.1:8085/data.json", timeout=0.5) as r:
+        tree = json.loads(r.read().decode("utf-8", "replace"))
+    found = {"cpu": [], "gpu": []}
+
+    def walk(node, hw):
+        text = node.get("Text", "")
+        img = (node.get("ImageURL") or "").lower()
+        if re.search(r"cpu\.png|ryzen|intel core|core\(tm\)|xeon", img + " " + text.lower()):
+            hw = "cpu"
+        elif re.search(r"ati\.png|nvidia\.png|amd\.png|radeon|geforce|rtx|gtx|arc a", img + " " + text.lower()):
+            hw = "gpu"
+        value = node.get("Value", "")
+        if hw and (node.get("Type") == "Temperature" or "°C" in value) and not node.get("Children"):
+            v = _sensor_value(value)
+            if v is not None and 0 < v < 130:
+                found[hw].append((text.lower(), v))
+        for child in node.get("Children", []):
+            walk(child, hw)
+    walk(tree, None)
+
+    def pick(items, prefer):
+        for p in prefer:
+            for name, v in items:
+                if p in name:
+                    return round(v)
+        return round(max(v for _, v in items)) if items else None
+    return {"cpu_temp": pick(found["cpu"], ["tctl/tdie", "tdie", "package", "tctl", "core max", "core average"]),
+            "gpu_temp": pick(found["gpu"], ["gpu core", "edge", "gpu hot spot"])}
+
+
+# ---------- Steam library ----------
+
+STEAM_SKIP = re.compile(r"(?i)redistributable|steamworks|steam linux runtime|proton|steamvr|soundtrack|dedicated server")
+STEAM_CACHE = {"at": 0.0, "games": []}
+COVER_NAMES = ("library_header.jpg", "header.jpg", "library_600x900.jpg", "library_capsule.jpg")
+
+
+def steam_root():
+    import winreg
+    try:
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam")
+        return os.path.normpath(winreg.QueryValueEx(key, "SteamPath")[0])
+    except OSError:
+        return None
+
+
+def _steam_cover(root, appid):
+    folder = os.path.join(root, "appcache", "librarycache", appid)
+    found = {}
+    for dirpath, _, files in os.walk(folder):
+        for f in files:
+            if f in COVER_NAMES and f not in found:
+                found[f] = os.path.join(dirpath, f)
+    for name in COVER_NAMES:
+        if name in found:
+            return found[name]
+    return None
+
+
+def steam_games():
+    if time.time() - STEAM_CACHE["at"] < 60:
+        return STEAM_CACHE["games"]
+    games = []
+    root = steam_root()
+    if root:
+        try:
+            with open(os.path.join(root, "steamapps", "libraryfolders.vdf"), encoding="utf-8", errors="replace") as f:
+                libraries = [p.replace("\\\\", "\\") for p in re.findall(r'"path"\s+"([^"]+)"', f.read())]
+        except OSError:
+            libraries = [root]
+        for lib in libraries:
+            apps = os.path.join(lib, "steamapps")
+            try:
+                names = os.listdir(apps)
+            except OSError:
+                continue
+            for fname in names:
+                if not (fname.startswith("appmanifest_") and fname.endswith(".acf")):
+                    continue
+                try:
+                    with open(os.path.join(apps, fname), encoding="utf-8", errors="replace") as f:
+                        acf = f.read()
+                except OSError:
+                    continue
+                appid = re.search(r'"appid"\s+"(\d+)"', acf)
+                name = re.search(r'"name"\s+"([^"]+)"', acf)
+                if not appid or not name or STEAM_SKIP.search(name.group(1)):
+                    continue
+                last = re.search(r'"LastPlayed"\s+"(\d+)"', acf)
+                cover = _steam_cover(root, appid.group(1))
+                games.append({"appid": appid.group(1), "name": name.group(1), "last": int(last.group(1)) if last else 0,
+                              "cover": cover})
+    games += epic_games()
+    games.sort(key=lambda g: (-g["last"], g["name"].lower()))
+    STEAM_CACHE.update(at=time.time(), games=games)
+    return games
+
+
+EPIC_MANIFESTS = os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "Epic", "EpicGamesLauncher", "Data", "Manifests")
+
+
+def running_paths():
+    pids = (wintypes.DWORD * 4096)()
+    needed = wintypes.DWORD()
+    if not ctypes.windll.psapi.EnumProcesses(pids, ctypes.sizeof(pids), ctypes.byref(needed)):
+        return []
+    paths = []
+    buf = ctypes.create_unicode_buffer(520)
+    for i in range(needed.value // ctypes.sizeof(wintypes.DWORD)):
+        handle = kernel32.OpenProcess(0x1000, False, pids[i]) if pids[i] else None
+        if handle:
+            size = wintypes.DWORD(520)
+            if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                paths.append(os.path.normcase(buf.value))
+            kernel32.CloseHandle(handle)
+    return paths
+
+
+def epic_games():
+    """Epic does not record when a game was last played, so remember when the panel last saw it running."""
+    try:
+        names = [f for f in os.listdir(EPIC_MANIFESTS) if f.endswith(".item")]
+    except OSError:
+        return []
+    running = running_paths() if names else []
+    games = []
+    for fname in names:
+        try:
+            with open(os.path.join(EPIC_MANIFESTS, fname), encoding="utf-8-sig") as f:
+                m = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if m.get("bIsIncompleteInstall") or not m.get("AppName") or "games" not in [c.lower() for c in m.get("AppCategories", ["games"])]:
+            continue
+        key = "seen:epic:" + m["AppName"]
+        # The launch exe is often a small launcher; any process inside the install folder counts as playing.
+        folder = os.path.normcase(os.path.normpath(m.get("InstallLocation", ""))) + os.sep
+        if len(folder) > 4 and any(p.startswith(folder) for p in running):
+            with USAGE_LOCK:
+                USAGE[key] = int(time.time())
+        with USAGE_LOCK:
+            last = USAGE.get(key, 0)
+        if not last:
+            try:
+                last = int(os.path.getmtime(os.path.join(EPIC_MANIFESTS, fname)))
+            except OSError:
+                pass
+        games.append({"appid": "epic:" + m["AppName"], "name": re.sub(r"[®™]", "", m.get("DisplayName", m["AppName"])).strip(),
+                      "last": last, "cover": None,
+                      "uri": "com.epicgames.launcher://apps/%s%%3A%s%%3A%s?action=launch&silent=true" % (
+                          m.get("CatalogNamespace", ""), m.get("CatalogItemId", ""), m["AppName"])})
+    return games
+
+
+def launch_game(appid):
+    game = next((g for g in steam_games() if g["appid"] == appid), None)
+    if not game:
+        raise ValueError("Ese juego no está instalado")
+    os.startfile(game.get("uri") or "steam://rungameid/%s" % appid)
+    if appid.startswith("epic:"):
+        with USAGE_LOCK:
+            USAGE["seen:" + appid] = int(time.time())
+    STEAM_CACHE["at"] = 0.0
+
+
+# ---------- Usage counter, reminders and typing ----------
+
+USAGE_PATH = os.path.join(BASE, "data", "usage.json")
+USAGE_LOCK = threading.RLock()
+
+
+def load_usage():
+    try:
+        with open(USAGE_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+USAGE = load_usage()
+
+
+def count_use(key):
+    with USAGE_LOCK:
+        USAGE[key] = USAGE.get(key, 0) + 1
+        try:
+            os.makedirs(os.path.dirname(USAGE_PATH), exist_ok=True)
+            with open(USAGE_PATH, "w", encoding="utf-8") as f:
+                json.dump(USAGE, f)
+        except OSError:
+            pass
+
+
+class Reminders:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.pending = []
+        self.fired = []
+        self.next_id = int(time.time())
+
+    def add(self, seconds, text):
+        with self.lock:
+            self.next_id += 1
+            item = {"id": self.next_id, "text": text, "due": int((time.time() + seconds) * 1000)}
+            self.pending.append(item)
+        timer = threading.Timer(seconds, self._fire, args=(item,))
+        timer.daemon = True
+        timer.start()
+        return item
+
+    def _fire(self, item):
+        with self.lock:
+            if item not in self.pending:
+                return
+            self.pending.remove(item)
+            self.fired = [f for f in self.fired if time.time() * 1000 - f["due"] < 600000] + [item]
+
+    def cancel_all(self):
+        with self.lock:
+            n = len(self.pending)
+            self.pending = []
+        return n
+
+    def snapshot(self):
+        with self.lock:
+            return {"reminders": [dict(r) for r in self.pending], "alerts": [dict(f) for f in self.fired]}
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class INPUT(ctypes.Structure):
+    # The real union is as big as MOUSEINPUT, so pad KEYBDINPUT up to that size.
+    _fields_ = [("type", wintypes.DWORD), ("ki", KEYBDINPUT), ("pad", ctypes.c_ubyte * 8)]
+
+
+def type_text(text):
+    events = []
+    for ch in text[:2000]:
+        if ch == "\n":
+            events += [INPUT(1, KEYBDINPUT(0x0D, 0, 0, 0, 0)), INPUT(1, KEYBDINPUT(0x0D, 0, 2, 0, 0))]
+            continue
+        data = ch.encode("utf-16-le")
+        for i in range(0, len(data), 2):
+            unit = int.from_bytes(data[i:i + 2], "little")
+            events += [INPUT(1, KEYBDINPUT(0, unit, 4, 0, 0)), INPUT(1, KEYBDINPUT(0, unit, 4 | 2, 0, 0))]
+    if events:
+        arr = (INPUT * len(events))(*events)
+        user32.SendInput(len(events), arr, ctypes.sizeof(INPUT))
+
+
+class Stats:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.cpu = 0.0
+        self.down = 0.0
+        self.up = 0.0
+        self.audio = {"volume": None, "muted": None, "mic_muted": None}
+        self.playing = None
+        self.gpu = None
+        self.temps = {"cpu_temp": None, "gpu_temp": None}
+        self.gpu_monitor = GpuMonitor()
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _slow_sensors(self, tick):
+        if tick % 2 == 0:
+            try:
+                gpu = self.gpu_monitor.sample()
+            except Exception:
+                gpu = None
+            with self.lock:
+                self.gpu = gpu
+        # LibreHardwareMonitor is optional: probe it rarely while it is not running.
+        if tick % (3 if self.temps.get("cpu_temp") is not None or self.temps.get("gpu_temp") is not None else 30) == 0:
+            try:
+                temps = lhm_temps()
+            except Exception:
+                temps = {"cpu_temp": None, "gpu_temp": None}
+            with self.lock:
+                self.temps = temps
+
+    def refresh_audio(self):
+        try:
+            audio = audio_state()
+        except Exception:
+            return
+        with self.lock:
+            self.audio = audio
+
+    def _loop(self):
+        prev_cpu = cpu_times()
+        prev_net = net_bytes()
+        prev_t = time.time()
+        tick = 0
+        while True:
+            time.sleep(1)
+            tick += 1
+            self._slow_sensors(tick)
+            now_cpu = cpu_times()
+            now_net = net_bytes()
+            now_t = time.time()
+            total = now_cpu[1] - prev_cpu[1]
+            cpu = 100.0 * (1 - (now_cpu[0] - prev_cpu[0]) / total) if total > 0 else 0.0
+            down = up = 0.0
+            if prev_net and now_net:
+                dt = max(now_t - prev_t, 0.001)
+                down = max(now_net[0] - prev_net[0], 0) / dt
+                up = max(now_net[1] - prev_net[1], 0) / dt
+            try:
+                playing = playing_info()
+            except Exception:
+                playing = None
+            self.refresh_audio()
+            with self.lock:
+                self.cpu, self.down, self.up = max(0.0, min(100.0, cpu)), down, up
+                self.playing = playing
+            prev_cpu, prev_net, prev_t = now_cpu, now_net, now_t
+
+    def snapshot(self):
+        mem = MEMORYSTATUSEX()
+        mem.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+        kernel32.GlobalMemoryStatusEx(ctypes.byref(mem))
+        disk = shutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\")
+        with self.lock:
+            data = {
+                "cpu": round(self.cpu, 1), "net_down": round(self.down), "net_up": round(self.up),
+                "playing": self.playing,
+            }
+            data.update(self.audio)
+            data.update(self.gpu or {"gpu": None, "vram_used": None, "vram_total": None})
+            data.update(self.temps)
+        data.update(REMINDERS.snapshot())
+        data.update(VOICE.snapshot())
+        try:
+            data["ui"] = int(os.path.getmtime(os.path.join(STATIC, "index.html")))
+        except OSError:
+            pass
+        data.update({
+            "host": socket.gethostname(),
+            "time": int(time.time() * 1000),
+            "ram_used": mem.ullTotalPhys - mem.ullAvailPhys,
+            "ram_total": mem.ullTotalPhys,
+            "disk_used": disk.used,
+            "disk_total": disk.total,
+            "uptime": kernel32.GetTickCount64() // 1000,
+        })
+        return data
+
+
+# ---------- Actions ----------
+
+def press_keys(combo, repeat=1):
+    codes = []
+    for part in combo.lower().split("+"):
+        part = part.strip()
+        if part not in VK:
+            raise ValueError("Tecla desconocida: %s" % part)
+        codes.append(VK[part])
+    for _ in range(max(1, int(repeat))):
+        for code in codes:
+            user32.keybd_event(code, 0, 1 if code in EXTENDED else 0, 0)
+        for code in reversed(codes):
+            user32.keybd_event(code, 0, (1 if code in EXTENDED else 0) | 2, 0)
+        time.sleep(0.03)
+
+
+def run_action(action):
+    kind, value = action["type"], action["value"]
+    if kind == "keys":
+        press_keys(value, action.get("repeat", 1))
+    elif kind == "open":
+        os.startfile(value)
+    elif kind == "run":
+        subprocess.Popen(value if isinstance(value, list) else [value], cwd=os.path.expanduser("~"))
+    elif kind == "audio":
+        if value == "mute_toggle":
+            toggle_mute(RENDER)
+        elif value == "mic_toggle":
+            toggle_mute(CAPTURE)
+        else:
+            raise ValueError("Acción de audio desconocida: %s" % value)
+        STATS.refresh_audio()
+    elif kind == "system":
+        if value == "lock":
+            user32.LockWorkStation()
+        elif value == "monitor_off":
+            # Delayed so the tap that triggered it does not wake the screen straight away.
+            threading.Timer(0.8, lambda: user32.PostMessageW(0xFFFF, 0x0112, 0xF170, 2)).start()
+        elif value == "sleep":
+            # Delayed so the HTTP reply reaches the panel before the PC goes to sleep.
+            threading.Timer(1.0, lambda: ctypes.windll.powrprof.SetSuspendState(0, 1, 0)).start()
+        elif value == "shutdown":
+            subprocess.Popen(["shutdown", "/s", "/t", "15"], creationflags=CREATE_NO_WINDOW)
+        elif value == "restart":
+            subprocess.Popen(["shutdown", "/r", "/t", "15"], creationflags=CREATE_NO_WINDOW)
+        elif value == "cancel_shutdown":
+            subprocess.Popen(["shutdown", "/a"], creationflags=CREATE_NO_WINDOW)
+        else:
+            raise ValueError("Acción de sistema desconocida: %s" % value)
+    else:
+        raise ValueError("Tipo de acción desconocido: %s" % kind)
+
+
+# ---------- Assistant ----------
+
+PENDING = {"token": None, "intent": None, "until": 0.0}
+DAY_NAMES = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+MONTH_NAMES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
+               "noviembre", "diciembre"]
+
+
+def find_action(action_id):
+    with CONFIG_LOCK:
+        return next((a for a in CONFIG["actions"] if a["id"] == action_id), None)
+
+
+def assistant_context():
+    with CONFIG_LOCK:
+        actions = [{"id": a["id"], "label": a["label"]} for a in CONFIG["actions"]]
+    ctx = {"actions": actions, "games": steam_games(), "apps": [], "devices": []}
+    try:
+        ctx["apps"] = audio_apps()
+        ctx["devices"] = output_devices()
+    except Exception:
+        pass
+    return ctx
+
+
+def status_reply():
+    s = STATS.snapshot()
+    parts = ["Procesador al %d%%" % round(s["cpu"]), "memoria al %d%%" % round(s["ram_used"] * 100 / s["ram_total"])]
+    if s.get("gpu") is not None:
+        parts.append("gráfica al %d%%" % round(s["gpu"]))
+    temps = [("procesador", s.get("cpu_temp")), ("gráfica", s.get("gpu_temp"))]
+    temp_txt = ", ".join("%s a %d grados" % (k, v) for k, v in temps if v is not None)
+    reply = ", ".join(parts) + "."
+    if temp_txt:
+        reply += " Temperaturas: " + temp_txt + "."
+    if s["cpu"] < 50 and (s.get("gpu") or 0) < 70:
+        reply += " Todo tranquilo."
+    return reply
+
+
+def execute(intent):
+    do, say = intent.get("do"), intent.get("say")
+    if do == "action":
+        action = find_action(intent["id"])
+        if not action:
+            return {"reply": "Ese botón ya no está en el panel."}
+        run_action(action)
+        count_use(action["id"])
+        if say is None:
+            say = ("Abriendo %s." if action["type"] in ("open", "run") else "Hecho: %s.") % action["label"]
+    elif do == "volume":
+        current = STATS.audio.get("volume") or 0
+        level = intent["level"] if "level" in intent else current + intent["delta"]
+        set_volume(level)
+        STATS.refresh_audio()
+        if "level" not in intent:
+            say = "Volumen al %d%%." % max(0, min(100, round(level)))
+    elif do == "mute":
+        set_mute(RENDER, intent["on"])
+        STATS.refresh_audio()
+    elif do == "mic":
+        if intent.get("toggle"):
+            toggle_mute(CAPTURE)
+            STATS.refresh_audio()
+            say = "Micrófono silenciado." if STATS.audio.get("mic_muted") else "Micrófono activado."
+        else:
+            set_mute(CAPTURE, intent["on"])
+            STATS.refresh_audio()
+    elif do == "media":
+        status = (STATS.playing or {}).get("status")
+        if status and (status == "Playing") == intent["play"]:
+            say = "Ya está sonando." if intent["play"] else "Ya está en pausa."
+        else:
+            press_keys("media_play_pause")
+    elif do == "device":
+        set_output_device(intent["id"])
+        STATS.refresh_audio()
+    elif do == "app":
+        set_app_volume(intent["app"], level=intent.get("level"), mute=intent.get("mute"), delta=intent.get("delta"))
+    elif do == "game":
+        launch_game(intent["appid"])
+        count_use("game:" + intent["appid"])
+    elif do == "search":
+        base = "https://www.youtube.com/results?search_query=" if intent["where"] == "youtube" else "https://www.google.com/search?q="
+        os.startfile(base + quote_plus(intent["query"]))
+    elif do == "type":
+        type_text(intent["text"])
+    elif do == "remind":
+        REMINDERS.add(intent["seconds"], intent["text"])
+        say = "Vale, te aviso en %s: %s." % (asistente.human_time(intent["seconds"]), intent["text"])
+    elif do == "cancel_reminders":
+        n = REMINDERS.cancel_all()
+        say = "Recordatorios borrados." if n else "No tenías recordatorios."
+    elif do == "reminders":
+        pending = REMINDERS.snapshot()["reminders"]
+        if not pending:
+            say = "No tienes recordatorios pendientes."
+        else:
+            say = " ".join("%s a las %s." % (r["text"], time.strftime("%H:%M", time.localtime(r["due"] / 1000)))
+                           for r in pending)
+    elif do == "shutdown_in":
+        # Windows refuses a new countdown while another is running, so a new time replaces the old one.
+        subprocess.run(["shutdown", "/a"], capture_output=True, creationflags=CREATE_NO_WINDOW)
+        subprocess.Popen(["shutdown", "/s", "/t", str(min(int(intent["seconds"]), 315359999))], creationflags=CREATE_NO_WINDOW)
+    elif do == "time":
+        say = "Son las %s." % time.strftime("%H:%M")
+    elif do == "date":
+        t = time.localtime()
+        say = "Hoy es %s, %d de %s." % (DAY_NAMES[t.tm_wday], t.tm_mday, MONTH_NAMES[t.tm_mon - 1])
+    elif do == "playing":
+        p = STATS.playing
+        say = ("Suena %s%s." % (p["title"], " de " + p["artist"] if p.get("artist") else "")) if p else "No suena nada ahora mismo."
+    elif do == "status":
+        say = status_reply()
+    elif do == "goodnight":
+        if (STATS.playing or {}).get("status") == "Playing":
+            press_keys("media_play_pause")
+        # Posted rather than sent: a broadcast SendMessage waits on every window and can hang on a frozen one.
+        ctypes.windll.user32.PostMessageW(0xFFFF, 0x0112, 0xF170, 2)
+        say = say or "Buenas noches. He pausado la música y apagado la pantalla."
+    elif do == "files":
+        say = archivos.run(intent["op"], intent, asistente.best_match)
+    return {"reply": say or "Hecho.", "ok": True}
+
+
+def park_intent(intent):
+    risky = intent.get("do") == "shutdown_in" or intent.get("op") == "papelera" or (
+        intent.get("do") == "action" and (find_action(intent.get("id")) or {}).get("confirm"))
+    if not risky:
+        return None
+    token = secrets.token_urlsafe(12)
+    PENDING.update(token=token, intent=intent, until=time.time() + 60)
+    return token
+
+
+def confirm_pending():
+    if not PENDING["intent"] or time.time() >= PENDING["until"]:
+        return "No hay nada pendiente de confirmar."
+    intent = PENDING["intent"]
+    PENDING.update(token=None, intent=None)
+    return execute(intent)["reply"]
+
+
+def situation():
+    s = STATS.snapshot()
+    try:
+        device = next((d["label"] for d in output_devices() if d.get("default")), None)
+    except Exception:
+        device = None
+    return cerebro.situation_line(s, s.get("playing"), s.get("reminders"), device, city=CONFIG.get("ciudad"))
+
+
+def ask(text, token=""):
+    if token:
+        if PENDING["token"] and secrets.compare_digest(token, PENDING["token"]) and time.time() < PENDING["until"]:
+            intent = PENDING["intent"]
+            PENDING.update(token=None, intent=None)
+            return execute(intent)
+        return {"reply": "Esa confirmación ha caducado. Pídemelo otra vez."}
+    ctx = assistant_context()
+    if BRAIN and CONFIG.get("claude", True):
+        result = BRAIN.ask(text[:500], ctx, situation())
+        if result:
+            return result
+    intent = asistente.interpret(text[:500], ctx)
+    if not intent.get("do"):
+        return {"reply": intent.get("say") or "No te he entendido.", "ok": False}
+    if intent.get("confirm"):
+        token = secrets.token_urlsafe(12)
+        PENDING.update(token=token, intent=intent, until=time.time() + 60)
+        return {"reply": intent["confirm"], "confirm": token}
+    return execute(intent)
+
+
+class Voice:
+    """Bridges the PC-side wake word listener and the phone, which polls /api/state and speaks the reply."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.listening = False
+        self.event = None
+        self.seq = 0
+        self.listener = None
+        self.whisper = None
+        self.speaker = None
+        self.thinking = False
+        self.conv_until = 0.0
+        self.clips = collections.OrderedDict()
+
+    def conversing(self):
+        return time.time() < self.conv_until
+
+    def _prompt(self):
+        try:
+            games = ", ".join(g["name"] for g in steam_games()[:15])
+        except Exception:
+            games = ""
+        return ("Jarvis, ¿qué hora es? Sube el volumen. Volumen al 30. Siguiente canción. Pon los auriculares. "
+                "Abre Discord. Juega al %s. Recuérdame en 10 minutos la pizza." % games)
+
+    def start(self):
+        import jarvis
+        self.whisper = jarvis.Whisper(os.path.join(BASE, "models", "whisper"))
+        self.listener = jarvis.Listener(
+            os.path.join(BASE, "models", "vosk-model-small-es-0.42"), self._wake, self._command, self._idle,
+            wake_word=CONFIG.get("wake_word", "jarvis"),
+            # The microphone also opens for a conversation started from the phone when the wake word is off.
+            enabled=lambda: CONFIG.get("voice", True) or self.conversing(),
+            wake_enabled=lambda: CONFIG.get("voice", True),
+            mic=lambda: CONFIG.get("mic"),
+            debug_wav=os.path.join(BASE, "data", "ultima-orden.wav"),
+            transcribe=lambda pcm: self.whisper(pcm, self._prompt()))
+        self.speaker = jarvis.Speaker(os.path.join(BASE, "models", "kokoro"), CONFIG.get("tts_voice", "em_alex"))
+
+    def talk(self, on):
+        if not self.listener:
+            raise RuntimeError("la escucha por voz no está disponible")
+        with self.lock:
+            if on:
+                self.conv_until = time.time() + 30
+                self.listening = True
+                self.listener.listen_now(0, 8)
+            else:
+                self.conv_until = 0.0
+                self.listening = False
+                self.listener.cancel()
+
+    def clip(self, reply):
+        """Speaks the reply with the PC's neural voice: {"audio": id, "dur": seconds}, or {} to let the phone use its own."""
+        try:
+            made = self.speaker(reply) if self.speaker else None
+        except Exception as exc:
+            self._log("voz: %s" % exc)
+            made = None
+        if not made:
+            return {}
+        with self.lock:
+            self.seq += 1
+            self.clips[self.seq] = made[0]
+            while len(self.clips) > 6:
+                self.clips.popitem(last=False)
+            return {"audio": self.seq, "dur": round(made[1], 1)}
+
+    def _beep(self, freq):
+        import winsound
+        threading.Thread(target=winsound.Beep, args=(freq, 120), daemon=True).start()
+
+    def _wake(self, followup):
+        if not followup:
+            self._beep(880)
+        with self.lock:
+            self.listening = True
+            self.conv_until = max(self.conv_until, time.time() + 30)
+
+    def _idle(self, followup):
+        with self.lock:
+            self.listening = False
+            # Silence ends the conversation, like hanging up; only a wake word that led nowhere deserves the beep.
+            self.conv_until = 0.0
+            if followup:
+                return
+        self._log("activado pero no entendí nada")
+        self._beep(440)
+
+    def _log(self, line):
+        path = os.path.join(BASE, "data", "voz.log")
+        try:
+            if os.path.exists(path) and os.path.getsize(path) > 200000:
+                os.replace(path, path + ".1")
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n")
+        except OSError:
+            pass
+
+    def _command(self, texts):
+        if BRAIN and CONFIG.get("claude", True):
+            # Claude copes with Whisper's wording; a Vosk alternative that merely parses would mislead it.
+            text = texts[0]
+        else:
+            ctx = assistant_context()
+            text = next((t for t in texts if asistente.interpret(t, ctx).get("do")), texts[0])
+        with self.lock:
+            self.listening, self.thinking = False, True
+        try:
+            result = ask(text)
+        except Exception as exc:
+            result = {"reply": "No he podido hacerlo: %s" % exc}
+        reply = result.get("reply", "")
+        self._log("oído=%s | elegido=%s | respuesta=%s" % (" / ".join(texts), text, reply))
+        voice = self.clip(reply)
+        # The phone polls every second and then fetches the audio; without the PC voice it reads ~14 characters/s.
+        speaking = voice.get("dur", len(reply) / 14.0) + 1.5
+        with self.lock:
+            self.thinking = False
+            self.seq += 1
+            self.event = dict({"id": self.seq, "heard": text, "reply": reply, "confirm": result.get("confirm"),
+                               "at": time.time()}, **voice)
+            if self.conversing():
+                self.conv_until = time.time() + speaking + 10
+                self.listener.listen_now(speaking, 6, followup=True)
+
+    def snapshot(self):
+        with self.lock:
+            event = self.event if self.event and time.time() - self.event["at"] < 30 else None
+            return {"voice": {"on": CONFIG.get("voice", True), "listening": self.listening, "event": event,
+                              "thinking": self.thinking, "conv": self.conversing(),
+                              "status": ("%s · whisper %s · voz %s" % (self.listener.status, self.whisper.status,
+                                                                       self.speaker.status))
+                              if self.listener else "no disponible"}}
+
+
+CONFIG = load_config()
+CONFIG_LOCK = threading.Lock()
+ALLOWED = {"mtime": None, "ips": set()}
+BLOCKED_SEEN = set()
+
+
+def allowed_ips():
+    # Re-read on change so "server.py --permitir IP" works without restarting the panel.
+    try:
+        mtime = os.path.getmtime(CONFIG_PATH)
+    except OSError:
+        return ALLOWED["ips"]
+    if mtime != ALLOWED["mtime"]:
+        try:
+            with open(CONFIG_PATH, encoding="utf-8-sig") as f:
+                ips = json.load(f).get("allowed_ips", [])
+            ALLOWED["ips"], ALLOWED["mtime"] = set(ips), mtime
+        except (OSError, ValueError):
+            pass
+    return ALLOWED["ips"]
+
+
+def ip_allowed(ip):
+    ips = allowed_ips()
+    # Closed by default: an emptied list must not open the panel (shutdown, files, Claude) to the whole network.
+    return ip in ips or ip in ("127.0.0.1", "::1")
+MEDIA = None
+STATS = None
+REMINDERS = Reminders()
+VOICE = Voice()
+BRAIN = cerebro.Brain(CONFIG.get("claude_model", "claude-haiku-5-5"), lambda intent: execute(intent)["reply"],
+                      park_intent, confirm_pending, VOICE._log,
+                      os.path.join(BASE, "data", "claude-cwd"))
+FAILED = {"count": 0, "until": 0.0}
+MIME = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8",
+        ".css": "text/css; charset=utf-8", ".png": "image/png", ".json": "application/json"}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "PanelEscritorio/2.0"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send(self, code, body, ctype="application/json; charset=utf-8", headers=None):
+        data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        headers = headers or {}
+        if "Cache-Control" not in headers:
+            self.send_header("Cache-Control", "no-store")
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _token(self):
+        cookie = SimpleCookie(self.headers.get("Cookie", ""))
+        return cookie["pt"].value if "pt" in cookie else None
+
+    def _authed(self):
+        token = self._token()
+        with CONFIG_LOCK:
+            return bool(token) and any(secrets.compare_digest(token, t) for t in CONFIG["tokens"])
+
+    def _form(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(min(length, 65536)).decode("utf-8", "replace") if length else ""
+        return {k: v[0] for k, v in parse_qs(body).items()}
+
+    def _blocked(self):
+        ip = self.client_address[0]
+        if ip_allowed(ip):
+            return False
+        if ip not in BLOCKED_SEEN:
+            BLOCKED_SEEN.add(ip)
+            print("  Bloqueado: %s intentó entrar. Para autorizarlo: python server.py --permitir %s" % (ip, ip))
+            if sys.stdout:
+                sys.stdout.flush()
+        self._send(403, "Este dispositivo no está autorizado para usar el panel.".encode("utf-8"), "text/plain; charset=utf-8")
+        return True
+
+    def do_GET(self):
+        if self._blocked():
+            return
+        path, _, query = self.path.partition("?")
+        params = {k: v[0] for k, v in parse_qs(query).items()}
+        if path == "/api/state":
+            if not self._authed():
+                return self._send(401, {"error": "login"})
+            return self._send(200, STATS.snapshot())
+        if path == "/api/actions":
+            if not self._authed():
+                return self._send(401, {"error": "login"})
+            with CONFIG_LOCK:
+                public = [{k: a.get(k) for k in ("id", "page", "label", "icon", "confirm", "type", "value")}
+                          for a in CONFIG["actions"]]
+            with USAGE_LOCK:
+                for a in public:
+                    a["uses"] = USAGE.get(a["id"], 0)
+                    if a["type"] not in ("audio",):
+                        a["value"] = None
+            return self._send(200, public)
+        if path == "/api/tts":
+            if not self._authed():
+                return self._send(401, {"error": "login"})
+            cid = params.get("id", "")
+            with VOICE.lock:
+                clip = VOICE.clips.get(int(cid)) if cid.isdigit() else None
+            if clip is None:
+                return self._send(404, {"error": "sin audio"})
+            # Safari asks for media in byte ranges and won't play a file served without them.
+            m = re.match(r"bytes=(\d*)-(\d*)$", self.headers.get("Range", ""))
+            if m:
+                start = int(m.group(1) or 0)
+                end = min(int(m.group(2)) if m.group(2) else len(clip) - 1, len(clip) - 1)
+                return self._send(206, clip[start:end + 1], "audio/wav", headers={
+                    "Content-Range": "bytes %d-%d/%d" % (start, end, len(clip)), "Accept-Ranges": "bytes"})
+            return self._send(200, clip, "audio/wav", headers={"Accept-Ranges": "bytes"})
+        if path in ("/api/audio", "/api/games", "/api/steamcover") and not self._authed():
+            return self._send(401, {"error": "login"})
+        if path == "/api/audio":
+            try:
+                return self._send(200, {"devices": output_devices(), "apps": audio_apps()})
+            except Exception as exc:
+                return self._send(500, {"error": str(exc)})
+        if path == "/api/games":
+            installed = steam_games()
+            with USAGE_LOCK:
+                games = [{"appid": g["appid"], "name": g["name"], "cover": bool(g["cover"]),
+                          "uses": USAGE.get("game:" + g["appid"], 0)} for g in installed]
+            return self._send(200, games)
+        if path == "/api/steamcover":
+            game = next((g for g in steam_games() if g["appid"] == params.get("id")), None)
+            if not game or not game["cover"]:
+                return self._send(404, {"error": "sin portada"})
+            try:
+                with open(game["cover"], "rb") as f:
+                    img = f.read()
+            except OSError:
+                return self._send(404, {"error": "sin portada"})
+            # Covers never change for an app id, so let Safari keep them.
+            return self._send(200, img, "image/jpeg", headers={"Cache-Control": "private, max-age=604800"})
+        if path == "/api/cover":
+            if not self._authed():
+                return self._send(401, {"error": "login"})
+            try:
+                with open(COVER_PATH, "rb") as f:
+                    img = f.read()
+            except OSError:
+                return self._send(404, {"error": "sin portada"})
+            ctype = "image/png" if img[:4] == b"\x89PNG" else "image/jpeg"
+            return self._send(200, img, ctype)
+        if path == "/":
+            path = "/index.html"
+        full = os.path.normpath(os.path.join(STATIC, path.lstrip("/")))
+        if not full.startswith(STATIC + os.sep) or not os.path.isfile(full):
+            return self._send(404, {"error": "no encontrado"})
+        with open(full, "rb") as f:
+            self._send(200, f.read(), MIME.get(os.path.splitext(full)[1], "application/octet-stream"))
+
+    def do_POST(self):
+        if self._blocked():
+            return
+        path = self.path.split("?", 1)[0]
+        # A custom header forces a CORS preflight, which this server never answers, so other websites cannot trigger actions.
+        if self.headers.get("X-Panel") != "1":
+            return self._send(403, {"error": "prohibido"})
+        if path == "/api/login":
+            now = time.time()
+            if now < FAILED["until"]:
+                return self._send(429, {"error": "Demasiados intentos. Espera un minuto."})
+            pin = self._form().get("pin", "").strip()
+            if not secrets.compare_digest(pin, CONFIG["pin"]):
+                FAILED["count"] += 1
+                if FAILED["count"] >= 5:
+                    FAILED["count"], FAILED["until"] = 0, now + 60
+                return self._send(401, {"error": "PIN incorrecto"})
+            FAILED["count"] = 0
+            token = secrets.token_urlsafe(32)
+            with CONFIG_LOCK:
+                CONFIG["tokens"] = (CONFIG["tokens"] + [token])[-20:]
+                # Keep devices authorised from the command line while the panel was running.
+                CONFIG["allowed_ips"] = sorted(allowed_ips())
+                save_config(CONFIG)
+            cookie = "pt=%s; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict" % token
+            return self._send(200, {"ok": True}, headers={"Set-Cookie": cookie})
+        if not self._authed():
+            return self._send(401, {"error": "login"})
+        if path == "/api/action":
+            action_id = self._form().get("id", "")
+            with CONFIG_LOCK:
+                action = next((a for a in CONFIG["actions"] if a["id"] == action_id), None)
+            if not action:
+                return self._send(404, {"error": "Acción no encontrada"})
+            try:
+                run_action(action)
+            except Exception as exc:
+                return self._send(500, {"error": str(exc)})
+            count_use(action["id"])
+            return self._send(200, {"ok": True})
+        if path in ("/api/device", "/api/appvol", "/api/game", "/api/ask"):
+            form = self._form()
+            try:
+                if path == "/api/device":
+                    set_output_device(form.get("id", ""))
+                    STATS.refresh_audio()
+                elif path == "/api/appvol":
+                    level = float(form["level"]) if "level" in form else None
+                    mute = form["mute"] == "1" if "mute" in form else None
+                    set_app_volume(form.get("app", ""), level=level, mute=mute)
+                elif path == "/api/game":
+                    launch_game(form.get("appid", ""))
+                    count_use("game:" + form.get("appid", ""))
+                else:
+                    result = ask(form.get("text", ""), form.get("token", ""))
+                    return self._send(200, dict(result, **VOICE.clip(result.get("reply", ""))))
+            except Exception as exc:
+                if path == "/api/ask":
+                    return self._send(200, {"reply": "No he podido hacerlo: %s" % exc, "ok": False})
+                return self._send(400, {"error": str(exc)})
+            return self._send(200, {"ok": True})
+        if path == "/api/volume":
+            try:
+                set_volume(float(self._form().get("level", "")))
+            except Exception as exc:
+                return self._send(400, {"error": str(exc)})
+            STATS.refresh_audio()
+            return self._send(200, {"ok": True})
+        if path == "/api/talk":
+            try:
+                VOICE.talk(self._form().get("on") == "1")
+            except Exception as exc:
+                return self._send(200, dict(VOICE.snapshot(), error=str(exc)))
+            return self._send(200, VOICE.snapshot())
+        if path == "/api/voice":
+            with CONFIG_LOCK:
+                CONFIG["voice"] = self._form().get("on") == "1"
+                save_config(CONFIG)
+            return self._send(200, VOICE.snapshot())
+        return self._send(404, {"error": "no encontrado"})
+
+
+def lan_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.168.0.1", 9))
+        return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
+def main():
+    if len(sys.argv) == 3 and sys.argv[1] in ("--permitir", "--quitar"):
+        ip = sys.argv[2]
+        with CONFIG_LOCK:
+            ips = list(CONFIG.get("allowed_ips", []))
+            if sys.argv[1] == "--permitir" and ip not in ips:
+                ips.append(ip)
+            if sys.argv[1] == "--quitar" and ip in ips:
+                ips.remove(ip)
+            CONFIG["allowed_ips"] = ips
+            save_config(CONFIG)
+        print("Dispositivos autorizados: %s" % (", ".join(ips) or "ninguno (solo este PC)"))
+        return
+    global MEDIA, STATS
+    MEDIA = MediaWatcher()
+    STATS = Stats()
+    VOICE.start()
+    port = int(CONFIG["port"])
+    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    print("Panel de escritorio en marcha")
+    print("  Abre en el iPhone:  http://%s:%d" % (lan_ip(), port))
+    print("  PIN: el de panel-config.json")
+    print("  Dispositivos autorizados: %s" % (", ".join(CONFIG.get("allowed_ips", [])) or "ninguno (solo este PC)"))
+    print("  Cierra esta ventana para pararlo.")
+    # pythonw (start with Windows, no window) has no console: sys.stdout is None there.
+    if sys.stdout:
+        sys.stdout.flush()
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
