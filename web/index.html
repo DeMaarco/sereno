@@ -1089,7 +1089,7 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
       lastVoice = e.id;
       setWait(null);
       openAI(true, true);
-      addMsg(e.heard, "me");
+      if (e.heard) addMsg(e.heard, "me");
       showReply(e);
     }
     setWait(v.listening ? "Te escucho…" : v.thinking ? "Pensando…" : null);

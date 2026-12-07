@@ -19,6 +19,7 @@ import archivos
 import asistente
 import cerebro
 import memoria
+import partida
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE, "panel-config.json")
@@ -1153,6 +1154,8 @@ def execute(intent):
             return {"reply": "Ese botón ya no está en el panel."}
         run_action(action)
         count_use(action["id"])
+        if action["id"] in ("clip", "record", "gameshot"):
+            SESSIONS.clip()
         if say is None:
             say = ("Abriendo %s." if action["type"] in ("open", "run") else "Hecho: %s.") % action["label"]
     elif do == "volume":
@@ -1248,45 +1251,27 @@ def confirm_pending():
     return execute(intent)["reply"]
 
 
-GAME_DIRS = ("\\steamapps\\common\\", "\\epic games\\", "\\riot games\\", "\\xboxgames\\", "\\ea games\\")
-LAUNCHERS = ("\\launcher\\", "\\riot client\\", "crashhandler", "crashreport", "easyanticheat", "\\redist",
-             "\\wallpaper_engine\\", "\\steamworks shared\\", "\\steamvr\\")
 GAME = {"on": False}
-
-
-def game_running():
-    # Fullscreen Direct3D, or any process launched from a game library (borderless games don't report fullscreen).
-    state = ctypes.c_int()
-    if not ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) and state.value == 3:
-        return True
-    pids = (wintypes.DWORD * 4096)()
-    needed = wintypes.DWORD()
-    if not ctypes.windll.psapi.EnumProcesses(pids, ctypes.sizeof(pids), ctypes.byref(needed)):
-        return False
-    buf = ctypes.create_unicode_buffer(520)
-    for pid in pids[:needed.value // ctypes.sizeof(wintypes.DWORD)]:
-        handle = kernel32.OpenProcess(0x1000, False, pid)
-        if not handle:
-            continue
-        try:
-            size = wintypes.DWORD(520)
-            if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
-                path = buf.value.lower()
-                if any(d in path for d in GAME_DIRS) and not any(x in path for x in LAUNCHERS):
-                    return True
-        finally:
-            kernel32.CloseHandle(handle)
-    return False
+SESSIONS = partida.Sessions(os.path.join(BASE, "data", "partidas.json"))
 
 
 def watch_games():
     while True:
         try:
-            on = game_running()
+            name = partida.running_game()
+            on = name is not None
             if on and not GAME["on"] and BRAIN.local_model:
                 freed = BRAIN.free_gpu()
-                VOICE._log("juego abierto: VRAM liberada (%s); cerebro en Claude" % (", ".join(freed) or "nada cargado"))
+                VOICE._log("juego abierto (%s): VRAM liberada (%s); cerebro en Claude" % (
+                    name or "pantalla completa", ", ".join(freed) or "nada cargado"))
             GAME["on"] = on
+            with STATS.lock:
+                stats = dict(STATS.gpu or {}, **STATS.temps)
+            change = SESSIONS.update(name or None, stats)
+            if change and change[0] == "end" and change[1]:
+                VOICE._log("partida: " + change[1])
+                if CONFIG.get("voice", True):
+                    VOICE.announce(change[1])
         except Exception as exc:
             VOICE._log("vigilancia de juegos: %s" % exc)
         time.sleep(10)
@@ -1298,7 +1283,9 @@ def situation():
         device = next((d["label"] for d in output_devices() if d.get("default")), None)
     except Exception:
         device = None
-    return cerebro.situation_line(s, s.get("playing"), s.get("reminders"), device, city=CONFIG.get("ciudad"))
+    line = cerebro.situation_line(s, s.get("playing"), s.get("reminders"), device, city=CONFIG.get("ciudad"))
+    game = SESSIONS.situation()
+    return line + "; " + game if game else line
 
 
 def ask(text, token=""):
@@ -1449,6 +1436,14 @@ class Voice:
             if self.conversing():
                 self.conv_until = time.time() + speaking + 10
                 self.listener.listen_now(speaking, 6, followup=True)
+
+    def announce(self, text):
+        """Jarvis speaks on his own (game summary): same path as a reply, so the phone plays it."""
+        voice = self.clip(text)
+        with self.lock:
+            self.seq += 1
+            self.event = dict({"id": self.seq, "heard": "", "reply": text, "confirm": None, "at": time.time()},
+                              **voice)
 
     def snapshot(self):
         with self.lock:
