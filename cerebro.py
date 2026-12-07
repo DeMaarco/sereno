@@ -41,6 +41,8 @@ Herramientas:
 - papelera: ruta; manda a la papelera (queda pendiente de confirmar).
 - buscar_archivo: nombre (o parte) de un archivo o carpeta; el panel lee dónde está.
 - abrir_programa: nombre de un programa instalado (Photoshop, OBS, Word, la calculadora...).
+- recordar: texto = el dato en una frase corta en tercera persona ("Su ciudad es Valencia", "Prefiere la música baja por la noche"), tipo = identidad | preferencia | hecho | proyecto | procedimiento. Úsalo cuando te pida que recuerdes algo o te cuente algo personal que siga siendo verdad mañana. Si contradice algo de "Lo que sabes del usuario", primero usa olvidar con el dato viejo.
+- olvidar: texto = lo que hay que olvidar, con sus palabras clave.
 - buenas_noches: rutina para irse a dormir (cuando diga "buenas noches", "me voy a dormir"...): pausa lo que suene, apaga la pantalla y deja pendiente apagar el PC ya (deja "segundos" a null) o dentro del tiempo que diga. Despídete en una frase y pregúntale si apagas el PC. Si luego quiere cancelar el apagado, usa el botón del panel de cancelar apagado.
 %s
 Rutas: empiezan siempre por una de estas carpetas del usuario y usan "/": Escritorio, Documentos, Descargas, Imágenes, Música, Vídeos. Por ejemplo "Escritorio/Proyectos/Notas". No puedes tocar nada fuera de ellas; si te lo piden, dilo. Para listar_carpeta y buscar_archivo deja "respuesta" vacía: el panel dice el resultado.
@@ -50,7 +52,9 @@ HISTORY_TTL = 180
 FILE_TOOLS = ["crear_carpeta", "crear_archivo", "abrir_ruta", "listar_carpeta", "mover", "papelera", "buscar_archivo",
               "abrir_programa"]
 FIXED_TOOLS = ["volumen_general", "musica", "microfono", "recordatorio", "cancelar_recordatorios", "escribir_texto",
-               "buscar", "estado_pc", "apagar_en", "confirmar_pendiente", "buenas_noches"] + FILE_TOOLS
+               "buscar", "estado_pc", "apagar_en", "confirmar_pendiente", "buenas_noches", "recordar",
+               "olvidar"] + FILE_TOOLS
+MEMORY_KINDS = ["identidad", "preferencia", "hecho", "proyecto", "procedimiento"]
 # Tools whose output carries information the user asked for, so it is spoken even when Claude wrote a reply.
 SPOKEN_TOOLS = {"estado_pc", "listar_carpeta", "buscar_archivo"}
 
@@ -89,6 +93,7 @@ def build_schema(ctx):
         "ruta": _null_or({"type": "string"}),
         "destino": _null_or({"type": "string"}),
         "nombre": _null_or({"type": "string"}),
+        "tipo": _null_or({"type": "string", "enum": MEMORY_KINDS}),
     }
     for field, values in choices.items():
         if values:
@@ -170,10 +175,10 @@ def _claude_exe():
 
 
 class Brain:
-    def __init__(self, model, run_intent, park, confirm_pending, log, workdir, timeout=60):
+    def __init__(self, model, run_intent, park, confirm_pending, log, workdir, timeout=60, memory=None):
         """run_intent(intent) -> reply text; park(intent) -> confirmation token if the intent must wait for the
-        user's yes, else None; confirm_pending() -> reply text."""
-        self.model, self.workdir, self.timeout = model, workdir, timeout
+        user's yes, else None; confirm_pending() -> reply text; memory: memoria.Memory or None."""
+        self.model, self.workdir, self.timeout, self.memory = model, workdir, timeout, memory
         self.run_intent, self.park, self.confirm_pending, self.log = run_intent, park, confirm_pending, log
         self.lock = threading.Lock()
         self.history, self.last = [], 0.0
@@ -204,6 +209,11 @@ class Brain:
             if time.time() - self.last > HISTORY_TTL:
                 self.history = []
             lines = []
+            known = self.memory.relevant(text) if self.memory else []
+            if known:
+                lines.append("Lo que sabes del usuario:")
+                lines += ["- %s" % m["text"] for m in known]
+                lines.append("")
             if self.history:
                 lines.append("Conversación reciente:")
                 lines += ["%s: %s" % (who, said) for who, said in self.history]
@@ -253,6 +263,14 @@ class Brain:
                 out = self.confirm_pending()
                 # Claude already words the success; only "nothing was pending" contradicts its reply.
                 return out, out.startswith("No hay nada pendiente")
+            if name in ("recordar", "olvidar"):
+                if not self.memory:
+                    return "No tengo memoria activada.", True
+                if name == "recordar":
+                    self.memory.save(args.get("texto"), args.get("tipo") or "hecho")
+                    return "", False
+                gone = self.memory.forget(args.get("texto"))
+                return ("", False) if gone else ("No tenía nada guardado sobre eso.", True)
             intents = to_intent(name, args, ctx)
             outputs = []
             for intent in intents if isinstance(intents, list) else [intents]:

@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, quote_plus
 import archivos
 import asistente
 import cerebro
+import memoria
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE, "panel-config.json")
@@ -1447,7 +1448,8 @@ REMINDERS = Reminders()
 VOICE = Voice()
 BRAIN = cerebro.Brain(CONFIG.get("claude_model", "claude-haiku-5-5"), lambda intent: execute(intent)["reply"],
                       park_intent, confirm_pending, VOICE._log,
-                      os.path.join(BASE, "data", "claude-cwd"))
+                      os.path.join(BASE, "data", "claude-cwd"),
+                      memory=memoria.Memory(os.path.join(BASE, "data", "memoria.db")))
 FAILED = {"count": 0, "until": 0.0}
 MIME = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8",
         ".css": "text/css; charset=utf-8", ".png": "image/png", ".json": "application/json"}
