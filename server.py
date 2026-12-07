@@ -1248,6 +1248,50 @@ def confirm_pending():
     return execute(intent)["reply"]
 
 
+GAME_DIRS = ("\\steamapps\\common\\", "\\epic games\\", "\\riot games\\", "\\xboxgames\\", "\\ea games\\")
+LAUNCHERS = ("\\launcher\\", "\\riot client\\", "crashhandler", "crashreport", "easyanticheat", "\\redist",
+             "\\wallpaper_engine\\", "\\steamworks shared\\", "\\steamvr\\")
+GAME = {"on": False}
+
+
+def game_running():
+    # Fullscreen Direct3D, or any process launched from a game library (borderless games don't report fullscreen).
+    state = ctypes.c_int()
+    if not ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) and state.value == 3:
+        return True
+    pids = (wintypes.DWORD * 4096)()
+    needed = wintypes.DWORD()
+    if not ctypes.windll.psapi.EnumProcesses(pids, ctypes.sizeof(pids), ctypes.byref(needed)):
+        return False
+    buf = ctypes.create_unicode_buffer(520)
+    for pid in pids[:needed.value // ctypes.sizeof(wintypes.DWORD)]:
+        handle = kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            continue
+        try:
+            size = wintypes.DWORD(520)
+            if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                path = buf.value.lower()
+                if any(d in path for d in GAME_DIRS) and not any(x in path for x in LAUNCHERS):
+                    return True
+        finally:
+            kernel32.CloseHandle(handle)
+    return False
+
+
+def watch_games():
+    while True:
+        try:
+            on = game_running()
+            if on and not GAME["on"] and BRAIN.local_model:
+                freed = BRAIN.free_gpu()
+                VOICE._log("juego abierto: VRAM liberada (%s); cerebro en Claude" % (", ".join(freed) or "nada cargado"))
+            GAME["on"] = on
+        except Exception as exc:
+            VOICE._log("vigilancia de juegos: %s" % exc)
+        time.sleep(10)
+
+
 def situation():
     s = STATS.snapshot()
     try:
@@ -1449,7 +1493,8 @@ VOICE = Voice()
 BRAIN = cerebro.Brain(CONFIG.get("claude_model", "claude-haiku-5-5"), lambda intent: execute(intent)["reply"],
                       park_intent, confirm_pending, VOICE._log,
                       os.path.join(BASE, "data", "claude-cwd"),
-                      memory=memoria.Memory(os.path.join(BASE, "data", "memoria.db")))
+                      memory=memoria.Memory(os.path.join(BASE, "data", "memoria.db")),
+                      local_model=CONFIG.get("local_model", "qwen3.5:9b"), use_local=lambda: not GAME["on"])
 FAILED = {"count": 0, "until": 0.0}
 MIME = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8",
         ".css": "text/css; charset=utf-8", ".png": "image/png", ".json": "application/json"}
@@ -1689,6 +1734,7 @@ def main():
     MEDIA = MediaWatcher()
     STATS = Stats()
     VOICE.start()
+    threading.Thread(target=watch_games, daemon=True).start()
     port = int(CONFIG["port"])
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     print("Panel de escritorio en marcha")

@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.request
 
 SYSTEM = """Eres Jarvis, el asistente de voz del PC de tu usuario (Windows, juega a videojuegos). Hablas español de España y le tratas de tú.
 
@@ -41,7 +42,7 @@ Herramientas:
 - papelera: ruta; manda a la papelera (queda pendiente de confirmar).
 - buscar_archivo: nombre (o parte) de un archivo o carpeta; el panel lee dónde está.
 - abrir_programa: nombre de un programa instalado (Photoshop, OBS, Word, la calculadora...).
-- recordar: texto = el dato en una frase corta en tercera persona ("Su ciudad es Valencia", "Prefiere la música baja por la noche"), tipo = identidad | preferencia | hecho | proyecto | procedimiento. Úsalo cuando te pida que recuerdes algo o te cuente algo personal que siga siendo verdad mañana. Si contradice algo de "Lo que sabes del usuario", primero usa olvidar con el dato viejo.
+- recordar: texto = el dato en una frase corta en tercera persona ("Su ciudad es Valencia", "Prefiere la música baja por la noche"), tipo = identidad | preferencia | hecho | proyecto | procedimiento. Úsalo solo cuando te pida que recuerdes algo o te cuente un dato nuevo sobre él que siga siendo verdad mañana; nunca para contestar una pregunta ni para repetir algo que ya sabes. Si contradice algo de "Lo que sabes del usuario", primero usa olvidar con el dato viejo.
 - olvidar: texto = lo que hay que olvidar, con sus palabras clave.
 - buenas_noches: rutina para irse a dormir (cuando diga "buenas noches", "me voy a dormir"...): pausa lo que suene, apaga la pantalla y deja pendiente apagar el PC ya (deja "segundos" a null) o dentro del tiempo que diga. Despídete en una frase y pregúntale si apagas el PC. Si luego quiere cancelar el apagado, usa el botón del panel de cancelar apagado.
 %s
@@ -104,8 +105,19 @@ def build_schema(ctx):
             "required": ["acciones", "respuesta"], "additionalProperties": False}
 
 
-def build_system(ctx):
-    extra = []
+LOCAL_EXTRA = ("- consultar_internet: no tienes internet. Si la pregunta necesita información actual (el tiempo, "
+               "noticias, resultados, precios, horarios, estrenos) usa solo esta herramienta y deja \"respuesta\" "
+               "vacía; otro asistente con internet contestará.")
+
+
+def build_schema_local(ctx):
+    schema = build_schema(ctx)
+    schema["properties"]["acciones"]["items"]["properties"]["herramienta"]["enum"].append("consultar_internet")
+    return schema
+
+
+def build_system(ctx, local=False):
+    extra = [LOCAL_EXTRA] if local else []
     choices = _choices(ctx)
     if choices["dispositivo"]:
         extra.append("- salida_audio: dispositivo = por dónde sale el sonido.")
@@ -174,14 +186,25 @@ def _claude_exe():
     return shutil.which("claude") or os.path.join(os.path.expanduser("~"), ".local", "bin", "claude.exe")
 
 
+QUESTION = re.compile(r"^\W*(qu[eé]|c[oó]mo|cu[aá]l(es)?|cu[aá]nto|qui[eé]n(es)?|d[oó]nde|cu[aá]ndo|por qu[eé]|sabes|"
+                      r"te acuerdas|recuerdas)\b|\?\s*$", re.I)
+
+
+def is_question(text):
+    return bool(QUESTION.search((text or "").strip()))
+
+
 class Brain:
-    def __init__(self, model, run_intent, park, confirm_pending, log, workdir, timeout=60, memory=None):
+    def __init__(self, model, run_intent, park, confirm_pending, log, workdir, timeout=60, memory=None,
+                 local_model=None, use_local=lambda: True, ollama="http://127.0.0.1:11434"):
         """run_intent(intent) -> reply text; park(intent) -> confirmation token if the intent must wait for the
-        user's yes, else None; confirm_pending() -> reply text; memory: memoria.Memory or None."""
+        user's yes, else None; confirm_pending() -> reply text; memory: memoria.Memory or None.
+        local_model: Ollama model tried before Claude whenever use_local() says the GPU is free."""
         self.model, self.workdir, self.timeout, self.memory = model, workdir, timeout, memory
+        self.local_model, self.use_local, self.ollama = local_model, use_local, ollama
         self.run_intent, self.park, self.confirm_pending, self.log = run_intent, park, confirm_pending, log
         self.lock = threading.Lock()
-        self.history, self.last = [], 0.0
+        self.history, self.last, self.order, self.forgot = [], 0.0, "", False
 
     def _call(self, system, schema, prompt):
         cmd = [_claude_exe(), "-p", "--model", self.model, "--effort", "low",
@@ -203,9 +226,45 @@ class Brain:
             raise RuntimeError("%s: %s" % (data.get("subtype"), str(data.get("result"))[:300]))
         return data
 
+    def _call_local(self, system, schema, prompt):
+        body = {"model": self.local_model, "stream": False, "think": False, "format": schema,
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                "options": {"temperature": 0.2, "num_ctx": 8192, "num_predict": 400}}
+        req = urllib.request.Request(self.ollama + "/api/chat", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        # Short timeout: a cold load takes ~7 s; anything slower means the GPU is busy and Claude is the better bet.
+        with urllib.request.urlopen(req, timeout=20) as r:
+            out = json.loads(r.read())
+        return {"structured_output": json.loads(out["message"]["content"]),
+                "usage": {"input_tokens": out.get("prompt_eval_count"), "output_tokens": out.get("eval_count")}}
+
+    def free_gpu(self):
+        """Unloads every Ollama model now; returns their names. Used when a game starts so it gets all the VRAM."""
+        with urllib.request.urlopen(self.ollama + "/api/ps", timeout=3) as r:
+            names = [m["name"] for m in json.loads(r.read()).get("models", [])]
+        for name in names:
+            req = urllib.request.Request(self.ollama + "/api/generate", headers={"Content-Type": "application/json"},
+                                         data=json.dumps({"model": name, "keep_alive": 0}).encode())
+            urllib.request.urlopen(req, timeout=10).read()
+        return names
+
+    def _think(self, ctx, prompt):
+        """(data, provider). Local first; Claude when the local model asks for internet, fails, or can't be used."""
+        if self.local_model and self.use_local():
+            try:
+                data = self._call_local(build_system(ctx, local=True), build_schema_local(ctx), prompt)
+                tools = [a.get("herramienta") for a in data["structured_output"].get("acciones") or []]
+                if "consultar_internet" not in tools:
+                    return data, "local"
+                self.log("local: necesita internet, paso a Claude")
+            except Exception as exc:
+                self.log("local: %s, paso a Claude" % exc)
+        return self._call(build_system(ctx), build_schema(ctx), prompt), "claude"
+
     def ask(self, text, ctx, situation):
         """Returns {"reply", "ok", "confirm"?} or None when Claude can't be used right now."""
         with self.lock:
+            self.order = text
             if time.time() - self.last > HISTORY_TTL:
                 self.history = []
             lines = []
@@ -221,7 +280,7 @@ class Brain:
             lines += ["[%s]" % situation, "Orden: %s" % text]
             started = time.time()
             try:
-                data = self._call(build_system(ctx), build_schema(ctx), "\n".join(lines))
+                data, provider = self._think(ctx, "\n".join(lines))
             except FileNotFoundError:
                 self.log("claude: no encuentro el programa claude")
                 return None
@@ -241,16 +300,21 @@ class Brain:
                     spoken.append(result)
                 elif result:
                     done.append(result)
-            lead = "" if any(failures) else out.get("respuesta", "").strip()
+            names = [a.get("herramienta") for a in out.get("acciones") or []]
+            # When the panel speaks real data (PC stats, folder contents) the model's own text can only be a guess.
+            lead = "" if any(failures) or SPOKEN_TOOLS.intersection(names) else out.get("respuesta", "").strip()
             reply = " ".join([lead] + spoken).strip() or " ".join(done) or "Hecho."
             # Read aloud, a link is noise: keep the link text, drop the address.
             reply = re.sub(r"\s*\(?https?://\S+\)?", "", re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", reply)).strip()
-            self.history += [("Usuario", text), ("Jarvis", reply)]
+            if self.forgot:
+                self.forgot = False
+            else:
+                self.history += [("Usuario", text), ("Jarvis", reply)]
             self.history = self.history[-12:]
             self.last = time.time()
             usage = data.get("usage") or {}
-            self.log("claude: %.1f s, %s tokens entrada, %s salida, acciones=%s" % (
-                time.time() - started, usage.get("input_tokens"), usage.get("output_tokens"),
+            self.log("%s: %.1f s, %s tokens entrada, %s salida, acciones=%s" % (
+                provider, time.time() - started, usage.get("input_tokens"), usage.get("output_tokens"),
                 [a.get("herramienta") for a in out.get("acciones") or []]))
             result = {"reply": reply, "ok": True}
             if pending.get("token"):
@@ -267,9 +331,17 @@ class Brain:
                 if not self.memory:
                     return "No tengo memoria activada.", True
                 if name == "recordar":
+                    # Small local models sometimes "remember" while answering a question, even facts just forgotten.
+                    if is_question(self.order):
+                        self.log("memoria: ignoro recordar en una pregunta")
+                        return "", False
                     self.memory.save(args.get("texto"), args.get("tipo") or "hecho")
                     return "", False
                 gone = self.memory.forget(args.get("texto"))
+                if gone:
+                    # The recent conversation still quotes the fact; keeping it would undo the forgetting.
+                    self.history = []
+                    self.forgot = True
                 return ("", False) if gone else ("No tenía nada guardado sobre eso.", True)
             intents = to_intent(name, args, ctx)
             outputs = []
