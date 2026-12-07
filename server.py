@@ -1341,6 +1341,33 @@ def ask(text, token=""):
     return execute(intent)
 
 
+CHIMES = {"wake": ((784, 0.0), (1175, 0.07)), "miss": ((587, 0.0), (440, 0.09))}
+
+
+def chime_file(kind):
+    """Renders (once) a soft two-note chime: sine tones with a fast attack and exponential decay, quiet."""
+    import wave
+    import numpy as np
+    path = os.path.join(BASE, "data", "chime-%s-v1.wav" % kind)
+    if os.path.exists(path):
+        return path
+    rate, length = 44100, 0.45
+    t = np.arange(int(rate * length)) / rate
+    out = np.zeros_like(t)
+    for freq, start in CHIMES[kind]:
+        local = np.clip(t - start, 0, None)
+        env = np.where(t >= start, (1 - np.exp(-local * 400)) * np.exp(-local * 9), 0)
+        out += env * (np.sin(2 * np.pi * freq * local) + 0.15 * np.sin(4 * np.pi * freq * local))
+    out *= 0.22 / max(1e-9, np.abs(out).max())
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes((out * 32767).astype("<i2").tobytes())
+    return path
+
+
 class Voice:
     """Bridges the PC-side wake word listener and the phone, which polls /api/state and speaks the reply."""
 
@@ -1410,13 +1437,20 @@ class Voice:
                 self.clips.popitem(last=False)
             return {"audio": self.seq, "dur": round(made[1], 1)}
 
-    def _beep(self, freq):
+    def _beep(self, kind):
+        # winsound.Beep is a harsh square wave; a soft pre-rendered chime played async costs nothing.
         import winsound
-        threading.Thread(target=winsound.Beep, args=(freq, 120), daemon=True).start()
+        if not CONFIG.get("wake_sound", True):
+            return
+        try:
+            path = chime_file(kind)
+            winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        except (OSError, RuntimeError) as exc:
+            self._log("sonido: %s" % exc)
 
     def _wake(self, followup):
         if not followup:
-            self._beep(880)
+            self._beep("wake")
         with self.lock:
             self.listening = True
             self.conv_until = max(self.conv_until, time.time() + 30)
@@ -1429,7 +1463,7 @@ class Voice:
             if followup:
                 return
         self._log("activado pero no entendí nada")
-        self._beep(440)
+        self._beep("miss")
 
     def _log(self, line):
         path = os.path.join(BASE, "data", "voz.log")
