@@ -19,6 +19,7 @@ import archivos
 import asistente
 import cerebro
 import memoria
+import musica
 import partida
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -1193,6 +1194,10 @@ def execute(intent):
     elif do == "search":
         base = "https://www.youtube.com/results?search_query=" if intent["where"] == "youtube" else "https://www.google.com/search?q="
         os.startfile(base + quote_plus(intent["query"]))
+    elif do == "play":
+        say = play_music(intent["query"], intent.get("kind", "cancion"))
+    elif do == "video":
+        say = play_video(intent["query"], intent.get("latest"))
     elif do == "type":
         type_text(intent["text"])
     elif do == "remind":
@@ -1249,6 +1254,32 @@ def confirm_pending():
     intent = PENDING["intent"]
     PENDING.update(token=None, intent=None)
     return execute(intent)["reply"]
+
+
+def play_music(query, kind):
+    try:
+        return SPOTIFY.play(query, kind)
+    except musica.NotLinked:
+        pass
+    except OSError as exc:
+        VOICE._log("spotify: %s" % exc)
+    os.startfile(musica.youtube_first(query))
+    return "Lo pongo en YouTube."
+
+
+def play_video(query, latest):
+    if latest:
+        try:
+            found = musica.youtube_latest(query)
+        except OSError as exc:
+            VOICE._log("youtube: %s" % exc)
+            found = None
+        if found:
+            url, channel, title = found
+            os.startfile(url)
+            return "Pongo el último vídeo de %s: %s." % (channel, title)
+    os.startfile(musica.youtube_first(query))
+    return "Pongo %s en YouTube." % query
 
 
 GAME = {"on": False}
@@ -1490,9 +1521,22 @@ BRAIN = cerebro.Brain(CONFIG.get("claude_model", "claude-haiku-5-5"), lambda int
                       os.path.join(BASE, "data", "claude-cwd"),
                       memory=memoria.Memory(os.path.join(BASE, "data", "memoria.db")),
                       local_model=CONFIG.get("local_model", "qwen3.5:9b"), use_local=lambda: not GAME["on"])
+SPOTIFY = musica.Spotify(os.path.join(BASE, "data", "spotify.json"),
+                         "http://127.0.0.1:%d/spotify/callback" % CONFIG.get("port", 8800))
 FAILED = {"count": 0, "until": 0.0}
 MIME = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8",
         ".css": "text/css; charset=utf-8", ".png": "image/png", ".json": "application/json"}
+
+
+SPOTIFY_PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Jarvis y Spotify</title><style>body{font:16px system-ui;max-width:640px;margin:2em auto;padding:0 16px;
+background:#111;color:#eee}input{width:100%%;padding:.5em;font:inherit}button{margin-top:.6em;padding:.5em 1.2em;
+font:inherit}code{background:#222;padding:2px 4px}b{color:#1db954}</style>
+<h1>Jarvis y Spotify</h1><p>Estado: <b>%(status)s</b></p><p>%(msg)s</p>
+<ol><li>Entra en <a href="https://developer.spotify.com/dashboard" style="color:#1db954">developer.spotify.com/dashboard</a>
+y pulsa <i>Create app</i>.</li><li>Nombre: Jarvis. Redirect URI: <code>%(redirect)s</code>. Marca <i>Web API</i>.</li>
+<li>Copia el <i>Client ID</i> de la app, pégalo aquí y acepta en Spotify.</li></ol>
+<form><input name="client_id" placeholder="Client ID" autocomplete="off"><button>Conectar</button></form>"""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1545,6 +1589,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         path, _, query = self.path.partition("?")
         params = {k: v[0] for k, v in parse_qs(query).items()}
+        if path.startswith("/spotify"):
+            return self._spotify(path, params)
         if path == "/api/state":
             if not self._authed():
                 return self._send(401, {"error": "login"})
@@ -1618,6 +1664,25 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "no encontrado"})
         with open(full, "rb") as f:
             self._send(200, f.read(), MIME.get(os.path.splitext(full)[1], "application/octet-stream"))
+
+    def _spotify(self, path, params):
+        # Linking hands Jarvis your Spotify account, so only this PC's own browser may do it.
+        if self.client_address[0] not in ("127.0.0.1", "::1"):
+            return self._send(403, "Conecta Spotify desde el navegador del PC.".encode("utf-8"), "text/plain; charset=utf-8")
+        msg = ""
+        try:
+            if path == "/spotify/callback":
+                if params.get("error"):
+                    raise ValueError("Spotify no ha dado permiso (%s)." % params["error"])
+                SPOTIFY.finish_login(params.get("code", ""), params.get("state"))
+                msg = "Listo: Spotify conectado. Ya puedes decir \"Jarvis, ponme...\". Puedes cerrar esta pestaña."
+            elif params.get("client_id"):
+                return self._send(302, b"", headers={"Location": SPOTIFY.login_url(params["client_id"])})
+        except (ValueError, OSError) as exc:
+            msg = str(exc)
+        status = "Conectado." if SPOTIFY.linked() else "Sin conectar."
+        page = SPOTIFY_PAGE % {"status": status, "msg": msg, "redirect": SPOTIFY.redirect_uri}
+        return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
 
     def do_POST(self):
         if self._blocked():

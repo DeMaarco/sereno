@@ -1,0 +1,105 @@
+import os
+import sys
+import tempfile
+import unittest
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import cerebro  # noqa: E402
+import musica  # noqa: E402
+
+TRACK = {"tracks": {"items": [{"uri": "spotify:track:1", "name": "No puedo vivir sin ti",
+                               "artists": [{"name": "Aitana"}]}]}}
+
+
+class FakeSpotify(musica.Spotify):
+    def __init__(self, path, devices):
+        super().__init__(path, "http://127.0.0.1:8800/spotify/callback", open_app=self._open)
+        self.devices, self.calls, self.opened = devices, [], 0
+
+    def _open(self):
+        self.opened += 1
+        self.devices = [{"id": "pc", "name": "PC", "type": "Computer", "is_active": False}]
+
+    def _api(self, method, path, body=None):
+        self.calls.append((method, path, body))
+        if path.startswith("/search"):
+            return TRACK if "type=track" in path else {"artists": {"items": [None, {"uri": "spotify:artist:9",
+                                                                                     "name": "Aitana"}]}}
+        if path.startswith("/me/playlists"):
+            return {"items": [{"uri": "spotify:playlist:gym", "name": "Gimnasio 🔥"}, None]}
+        if path == "/me/player/devices":
+            return {"devices": self.devices}
+        return None
+
+
+class SpotifyTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "spotify.json")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_song_plays_on_the_active_device(self):
+        sp = FakeSpotify(self.path, [{"id": "phone", "type": "Smartphone"}, {"id": "pc", "is_active": True}])
+        self.assertEqual(sp.play("no puedo vivir sin ti diana"), "Pongo No puedo vivir sin ti, de Aitana.")
+        self.assertEqual(sp.calls[-1], ("PUT", "/me/player/play?device_id=pc", {"uris": ["spotify:track:1"]}))
+
+    def test_closed_spotify_is_opened_first(self):
+        sp = FakeSpotify(self.path, [])
+        sp.play("aitana", "artista")
+        self.assertEqual(sp.opened, 1)
+        self.assertEqual(sp.calls[-1][2], {"context_uri": "spotify:artist:9"})
+
+    def test_my_playlist_is_found_before_public_ones(self):
+        sp = FakeSpotify(self.path, [{"id": "pc", "is_active": True}])
+        self.assertEqual(sp.play("mi lista de gimnasio", "lista"), "Pongo tu lista Gimnasio 🔥.")
+
+    def test_login_uses_pkce_and_rejects_a_forged_callback(self):
+        sp = musica.Spotify(self.path, "http://127.0.0.1:8800/spotify/callback")
+        with self.assertRaises(ValueError):
+            sp.login_url("no-es-un-id")
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(sp.login_url("a" * 32)).query)
+        self.assertEqual(q["code_challenge_method"], ["S256"])
+        self.assertNotIn("client_secret", q)
+        with self.assertRaises(ValueError):
+            sp.finish_login("code", "otro-state")
+
+    def test_not_linked_until_a_refresh_token_exists(self):
+        sp = musica.Spotify(self.path, "x")
+        self.assertFalse(sp.linked())
+        with self.assertRaises(musica.NotLinked):
+            sp._access_token()
+
+
+class BrainMusicTest(unittest.TestCase):
+    def test_tool_maps_to_play_intent(self):
+        self.assertIn("poner_musica", cerebro.FIXED_TOOLS)
+        self.assertEqual(cerebro.to_intent("poner_musica", {"consulta": "Aitana", "que": "artista"}, {}),
+                         {"do": "play", "query": "Aitana", "kind": "artista"})
+        self.assertEqual(cerebro.to_intent("poner_musica", {"consulta": "x", "que": None}, {})["kind"], "cancion")
+
+
+    def test_latest_video_tool(self):
+        self.assertEqual(cerebro.to_intent("poner_video", {"consulta": "Folagor", "que": "ultimo_video"}, {}),
+                         {"do": "video", "query": "Folagor", "latest": True})
+
+
+class YoutubeTest(unittest.TestCase):
+    def test_latest_skips_shorts(self):
+        feed = ('<title>Folagor03</title><entry><link rel="alternate" href="https://www.youtube.com/shorts/aaa"/>'
+                '<title>corto</title></entry><entry><link rel="alternate" href="https://www.youtube.com/watch?v=bbb"/>'
+                '<title>Pok&#233;mon Ep.3</title></entry>')
+        pages = iter(['"channelId":"UC' + "x" * 22 + '"', feed])
+        orig, musica._yt_get = musica._yt_get, lambda url: next(pages)
+        try:
+            self.assertEqual(musica.youtube_latest("último vídeo de folagor"),
+                             ("https://www.youtube.com/watch?v=bbb", "Folagor03", "Pokémon Ep.3"))
+        finally:
+            musica._yt_get = orig
+
+
+if __name__ == "__main__":
+    unittest.main()

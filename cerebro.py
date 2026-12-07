@@ -25,7 +25,9 @@ Para actuar sobre el PC pon las acciones en "acciones" (pueden ser varias, se ej
 
 Herramientas:
 - volumen_general: volumen del PC. Usa uno solo de: nivel (0-100), cambio (+/- puntos; 10 si dice "sube" o "baja" sin cantidad), silenciar (true/false).
-- musica: accion = reproducir | pausar | siguiente | anterior.
+- musica: accion = reproducir | pausar | siguiente | anterior. Solo controla lo que ya está puesto.
+- poner_musica: pone ya una canción, artista, disco o lista concretos ("ponme X", "quiero escuchar Y"). consulta = canción y artista tal cual los diga, corrigiendo nombres mal transcritos si los reconoces; que = cancion | artista ("algo de X", "pon a X") | album | lista ("mi lista de X" = lista y consulta = solo su nombre, X). Si no dice qué poner ("pon música", "dale a la música") usa musica con reproducir. Deja "respuesta" vacía: el panel dice lo que suena.
+- poner_video: pone un vídeo de YouTube. consulta = lo que quiere ver, o solo el nombre del canal o youtuber si pide su último vídeo (sin "último vídeo de"); que = video | ultimo_video. Deja "respuesta" vacía.
 - microfono: silenciar = true, false o null para alternar.
 - recordatorio: segundos (dentro de cuánto) y texto (qué recordarle, corto).
 - cancelar_recordatorios: borra todos los recordatorios.
@@ -52,12 +54,12 @@ Apagar, reiniciar, suspender o programar un apagado nunca se ejecutan directamen
 HISTORY_TTL = 180
 FILE_TOOLS = ["crear_carpeta", "crear_archivo", "abrir_ruta", "listar_carpeta", "mover", "papelera", "buscar_archivo",
               "abrir_programa"]
-FIXED_TOOLS = ["volumen_general", "musica", "microfono", "recordatorio", "cancelar_recordatorios", "escribir_texto",
+FIXED_TOOLS = ["volumen_general", "musica", "poner_musica", "poner_video", "microfono", "recordatorio", "cancelar_recordatorios", "escribir_texto",
                "buscar", "estado_pc", "apagar_en", "confirmar_pendiente", "buenas_noches", "recordar",
                "olvidar"] + FILE_TOOLS
 MEMORY_KINDS = ["identidad", "preferencia", "hecho", "proyecto", "procedimiento"]
 # Tools whose output carries information the user asked for, so it is spoken even when Claude wrote a reply.
-SPOKEN_TOOLS = {"estado_pc", "listar_carpeta", "buscar_archivo"}
+SPOKEN_TOOLS = {"estado_pc", "listar_carpeta", "buscar_archivo", "poner_musica", "poner_video"}
 
 
 def _null_or(schema):
@@ -95,6 +97,7 @@ def build_schema(ctx):
         "destino": _null_or({"type": "string"}),
         "nombre": _null_or({"type": "string"}),
         "tipo": _null_or({"type": "string", "enum": MEMORY_KINDS}),
+        "que": _null_or({"type": "string", "enum": ["cancion", "artista", "album", "lista", "video", "ultimo_video"]}),
     }
     for field, values in choices.items():
         if values:
@@ -145,6 +148,10 @@ def to_intent(name, args, ctx):
         if acc in ("siguiente", "anterior"):
             return {"do": "action", "id": "next" if acc == "siguiente" else "prev", "say": ""}
         return {"do": "media", "play": acc == "reproducir"}
+    if name == "poner_musica":
+        return {"do": "play", "query": args["consulta"], "kind": args.get("que") or "cancion"}
+    if name == "poner_video":
+        return {"do": "video", "query": args["consulta"], "latest": args.get("que") == "ultimo_video"}
     if name == "microfono":
         return {"do": "mic", "toggle": True} if args.get("silenciar") is None else {"do": "mic", "on": args["silenciar"]}
     if name == "recordatorio":

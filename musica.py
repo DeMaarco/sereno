@@ -1,0 +1,226 @@
+"""Plays what the user asks for by name: Spotify (Web API, needs Premium) or, if not linked, the first YouTube result.
+
+Linking is the PKCE flow, so no client secret is stored; the refresh token lives in data/ (never in git)."""
+import base64
+import hashlib
+import html
+import json
+import os
+import re
+import secrets
+import socket
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+API = "https://api.spotify.com/v1"
+ACCOUNTS = "https://accounts.spotify.com"
+SCOPES = "user-read-playback-state user-modify-playback-state playlist-read-private"
+KINDS = {"cancion": "track", "artista": "artist", "album": "album", "lista": "playlist"}
+
+
+def _words(text):
+    plain = text.lower().translate(str.maketrans("áéíóúüñ", "aeiouun"))
+    return re.findall(r"\w+", plain)
+
+
+class NotLinked(Exception):
+    pass
+
+
+class Spotify:
+    def __init__(self, path, redirect_uri, open_app=lambda: os.startfile("spotify:")):
+        self.path, self.redirect_uri, self.open_app = path, redirect_uri, open_app
+        self.lock = threading.Lock()
+        self.access, self.expires, self.pending = None, 0.0, {}
+
+    def _load(self):
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def _save(self, data):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+
+    def linked(self):
+        return bool(self._load().get("refresh_token"))
+
+    # ---------- linking ----------
+    def login_url(self, client_id):
+        client_id = client_id.strip()
+        if not re.fullmatch(r"[0-9a-fA-F]{32}", client_id):
+            raise ValueError("El Client ID son 32 letras y números; cópialo de la app en developer.spotify.com.")
+        data = self._load()
+        data["client_id"] = client_id
+        self._save(data)
+        verifier = secrets.token_urlsafe(64)
+        state = secrets.token_urlsafe(16)
+        self.pending = {"state": state, "verifier": verifier, "until": time.time() + 600}
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        return ACCOUNTS + "/authorize?" + urllib.parse.urlencode({
+            "client_id": client_id, "response_type": "code", "redirect_uri": self.redirect_uri, "scope": SCOPES,
+            "code_challenge_method": "S256", "code_challenge": challenge, "state": state})
+
+    def finish_login(self, code, state):
+        p = self.pending
+        if not p or time.time() > p["until"] or not secrets.compare_digest(state or "", p["state"]):
+            raise ValueError("El enlace de Spotify ha caducado. Vuelve a empezar desde el panel.")
+        self.pending = {}
+        data = self._load()
+        tok = self._token_request({"grant_type": "authorization_code", "code": code, "redirect_uri": self.redirect_uri,
+                                   "client_id": data["client_id"], "code_verifier": p["verifier"]})
+        data["refresh_token"] = tok["refresh_token"]
+        self._save(data)
+
+    def _token_request(self, form):
+        req = urllib.request.Request(ACCOUNTS + "/api/token", data=urllib.parse.urlencode(form).encode(),
+                                     headers={"Content-Type": "application/x-www-form-urlencoded"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            tok = json.loads(r.read())
+        self.access, self.expires = tok["access_token"], time.time() + tok.get("expires_in", 3600) - 60
+        return tok
+
+    def _access_token(self):
+        with self.lock:
+            if self.access and time.time() < self.expires:
+                return self.access
+            data = self._load()
+            if not data.get("refresh_token"):
+                raise NotLinked()
+            try:
+                tok = self._token_request({"grant_type": "refresh_token", "refresh_token": data["refresh_token"],
+                                           "client_id": data["client_id"]})
+            except urllib.error.HTTPError as e:
+                if e.code == 400:  # invalid_grant: revoked or expired, the user must link again
+                    data.pop("refresh_token", None)
+                    self._save(data)
+                    raise NotLinked()
+                raise
+            if tok.get("refresh_token"):
+                data["refresh_token"] = tok["refresh_token"]
+                self._save(data)
+            return self.access
+
+    # ---------- playing ----------
+    def _api(self, method, path, body=None):
+        req = urllib.request.Request(API + path, method=method,
+                                     data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"Authorization": "Bearer " + self._access_token(),
+                                              "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            raw = r.read()
+        return json.loads(raw) if raw else None
+
+    def _own_playlist(self, query):
+        words = set(_words(query)) - {"lista", "mi", "de", "la", "el", "playlist"}
+        if not words:
+            return None
+        try:
+            mine = [p for p in self._api("GET", "/me/playlists?limit=50").get("items", []) if p]
+        except urllib.error.HTTPError:  # linked before playlist access was asked for
+            return None
+        best = max(mine, key=lambda p: len(words & set(_words(p["name"]))), default=None)
+        if best and words & set(_words(best["name"])):
+            return {"context_uri": best["uri"]}, "tu lista %s" % best["name"]
+        return None
+
+    def find(self, query, kind):
+        if kind == "lista":
+            own = self._own_playlist(query)
+            if own:
+                return own
+        t = KINDS.get(kind, "track")
+        res = self._api("GET", "/search?" + urllib.parse.urlencode({"q": query, "type": t, "limit": 5}))
+        items = [i for i in (res.get(t + "s") or {}).get("items", []) if i]
+        if not items:
+            return None
+        item = items[0]
+        if t == "track":
+            artists = ", ".join(a["name"] for a in item.get("artists", [])[:2])
+            return {"uris": [item["uri"]]}, "%s, de %s" % (item["name"], artists) if artists else item["name"]
+        label = {"artist": "música de %s", "album": "el disco %s", "playlist": "la lista %s"}[t] % item["name"]
+        return {"context_uri": item["uri"]}, label
+
+    def _device(self, wait=12):
+        deadline = time.time() + wait
+        opened = False
+        while True:
+            devices = [d for d in self._api("GET", "/me/player/devices").get("devices", [])
+                       if d.get("id") and not d.get("is_restricted")]
+            if devices:
+                host = socket.gethostname().lower()
+                return (next((d for d in devices if d.get("is_active")), None)
+                        or next((d for d in devices if d.get("name", "").lower() == host), None)
+                        or next((d for d in devices if d.get("type") == "Computer"), None) or devices[0])["id"]
+            if time.time() > deadline:
+                return None
+            if not opened:
+                self.open_app()
+                opened = True
+            time.sleep(1.5)
+
+    def play(self, query, kind="cancion"):
+        found = self.find(query, kind)
+        if not found:
+            return "No encuentro %s en Spotify." % query
+        body, label = found
+        device = self._device()
+        if not device:
+            return "He abierto Spotify pero no responde todavía. Pídemelo otra vez en unos segundos."
+        try:
+            self._api("PUT", "/me/player/play?device_id=" + device, body)
+        except urllib.error.HTTPError as e:
+            if e.code == 403:
+                return "Spotify no me deja controlar la reproducción: hace falta Premium."
+            raise
+        return "Pongo %s." % label
+
+
+YT_HEADERS = {"User-Agent": "Mozilla/5.0", "Accept-Language": "es-ES"}
+
+
+def _yt_get(url):
+    with urllib.request.urlopen(urllib.request.Request(url, headers=YT_HEADERS), timeout=8) as r:
+        return r.read().decode("utf-8", "replace")
+
+
+LATEST = re.compile(r"^\W*(?:el\s+)?[uú]ltimo\s+v[ií]deo\s+(?:de(?:l)?\s+)?", re.I)
+
+
+def youtube_latest(channel):
+    """(url, channel title, video title) of the channel's newest regular video, or None.
+
+    The channel's RSS feed is official and stable, unlike the page markup; Shorts are skipped."""
+    channel = LATEST.sub("", channel).strip() or channel
+    page = _yt_get("https://www.youtube.com/results?" + urllib.parse.urlencode({"search_query": channel,
+                                                                                 "sp": "EgIQAg=="}))
+    m = re.search(r'"channelId":"(UC[\w-]{22})"', page)
+    if not m:
+        return None
+    feed = _yt_get("https://www.youtube.com/feeds/videos.xml?channel_id=" + m.group(1))
+    name = re.search(r"<title>(.*?)</title>", feed)
+    for entry in re.findall(r"<entry>(.*?)</entry>", feed, re.S):
+        link = re.search(r'<link rel="alternate" href="([^"]+)"', entry)
+        if link and "/shorts/" not in link.group(1):
+            title = re.search(r"<title>(.*?)</title>", entry)
+            return (link.group(1), html.unescape(name.group(1)) if name else channel,
+                    html.unescape(title.group(1)) if title else "")
+    return None
+
+
+def youtube_first(query):
+    """URL of the first video for the query, or the results page when YouTube's markup can't be read."""
+    url = "https://www.youtube.com/results?" + urllib.parse.urlencode({"search_query": query})
+    try:
+        m = re.search(r'"videoId":"([\w-]{11})"', _yt_get(url))
+        if m:
+            return "https://www.youtube.com/watch?v=" + m.group(1)
+    except OSError:
+        pass
+    return url
