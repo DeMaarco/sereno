@@ -61,8 +61,9 @@ def web_url(spoken):
     return "https://duckduckgo.com/?q=" + quote_plus("!ducky " + q)
 
 
-def match_windows(name, windows):
-    """windows: [(hwnd, title, process)] -> the hwnds that belong to the spoken app. Process name wins over title."""
+def match_windows(name, windows, closing=False):
+    """windows: [(hwnd, title, process)] -> the hwnds that belong to the spoken app. Process name wins over title.
+    closing: only sure matches, since a title guess could close the terminal or browser running something else."""
     spoken = re.sub(r"^(el|la|los|las)\s+", "", norm(name))
     q = PROCESS_ALIASES.get(spoken, spoken)
     if not q:
@@ -71,6 +72,10 @@ def match_windows(name, windows):
     by_process = [w for w in windows if norm(w[2]).replace(" ", "") in (compact, compact + ".exe")]
     if by_process:
         return [w[0] for w in by_process]
+    if closing:
+        word = re.compile(r"\b%s\b" % re.escape(spoken))
+        return [w[0] for w in windows if norm(w[2]).split(".")[0] == compact
+                or norm(w[2]) == "applicationframehost" and word.search(norm(w[1]))]
     # Store apps all live in ApplicationFrameHost, so only their title says which app they are.
     return [w[0] for w in windows if len(compact) >= 3 and (compact in norm(w[2]).replace(" ", "")
                                                            or q in norm(w[1]) or spoken in norm(w[1]))]
@@ -127,7 +132,7 @@ def restore_all():
 
 def act(action, name):
     """action: cerrar | minimizar | maximizar | restaurar | enfocar. Returns how many windows it touched."""
-    hwnds = match_windows(name, list_windows())
+    hwnds = match_windows(name, list_windows(), closing=action == "cerrar")
     for hwnd in hwnds:
         if action == "cerrar":
             user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
