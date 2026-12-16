@@ -89,6 +89,8 @@ def clock_seconds(text, now):
     period = m.group(5)
     if period in ("tarde", "noche") and h < 12:
         h += 12
+    elif period in ("noche", "madrugada") and h == 12:
+        h = 0
     target = now.replace(hour=h % 24, minute=minute, second=0, microsecond=0)
     candidates = [target]
     if not period and h < 12:
@@ -204,7 +206,8 @@ def interpret(raw, ctx):
     if re.search(r"\b(reinicia|reiniciar|reinicio)\b", text):
         return {"do": "action", "id": "restart", "confirm": "¿Reinicio el PC?", "say": "Reiniciando en 15 segundos."}
 
-    if re.search(r"\b(buenas noches|me voy a (dormir|acostar|la cama)|me acuesto)\b", text):
+    # Anchored: it shuts the PC down, so "dile buenas noches a mi madre" must not count.
+    if re.search(r"^(?:jarvis )?(buenas noches|me voy a (dormir|acostar|la cama)|me acuesto)\b", text):
         return {"do": "goodnight", "shutdown": 15,
                 "say": "Buenas noches. Apago el PC en 15 segundos; si no quieres, dale a cancelar."}
 

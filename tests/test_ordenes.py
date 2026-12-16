@@ -25,6 +25,13 @@ class ClockTest(unittest.TestCase):
         self.assertEqual(self.secs("a las 8 menos cuarto de la tarde"), 3600 + 45 * 60)
         self.assertEqual(self.secs("a las 20:15"), 2 * 3600 + 900)
 
+    def test_twelve_at_night_is_midnight(self):
+        self.assertEqual(self.secs("a las 12 de la noche"), 6 * 3600)
+
+    def test_goodnight_only_when_said_to_jarvis(self):
+        self.assertEqual(asistente.interpret("me voy a dormir", {})["do"], "goodnight")
+        self.assertNotEqual((asistente.interpret("dile buenas noches a mi madre", {}) or {}).get("do"), "goodnight")
+
     def test_rule_sets_an_alarm_with_its_text(self):
         intent = asistente.interpret("pon una alarma a las 7 y media de la mañana para el gimnasio", {})
         self.assertEqual(intent["do"], "remind")
