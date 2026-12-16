@@ -80,5 +80,11 @@ class NotificationsTest(unittest.TestCase):
         self.assertEqual(cerebro.to_intent("notificaciones", {}, {}), {"do": "notifications"})
 
 
+class NoiseTest(unittest.TestCase):
+    def test_windows_mail_is_not_system_noise(self):
+        self.assertIsNone(notificaciones.NOISE_RE.search("microsoft.windowscommunicationsapps_8wekyb3d8bbwe!microsoft.windowslive.mail"))
+        self.assertTrue(notificaciones.NOISE_RE.search("microsoft.windows.shellexperiencehost_cw5n1h2txyewy!app"))
+
+
 if __name__ == "__main__":
     unittest.main()

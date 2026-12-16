@@ -16,7 +16,7 @@ APPS = (("whatsapp", "WhatsApp"), ("telegram", "Telegram"), ("discord", "Discord
 # People writing to you, worth a spoken heads-up. The rest (updates, antivirus...) is only read when asked.
 MESSAGING = {"WhatsApp", "Telegram", "Discord", "Outlook", "Correo", "Instagram", "Messenger", "Signal", "el móvil",
              "Teams", "Slack"}
-NOISE = ("windows.defender", "windows.system", "microsoft.windows", "powertoys", "gamingapp", "xbox", "windowsupdate",
+NOISE = ("windows.defender", "windows.system", "microsoft.windows.", "powertoys", "gamingapp", "xbox", "windowsupdate",
          "securityhealth", "onedrive", "nvidia", "amd", "radeon", "screensketch", "snippingtool", "screenclip")
 UNREAD = re.compile(r"\s*(\d+)\s+mensajes?\s+no\s+le[ií]dos?\.?\s*$", re.I)
 # Matched at the start of a word: a plain substring test made "TelegramDesktop" look like an AMD driver notice.
