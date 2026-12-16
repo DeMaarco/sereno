@@ -137,17 +137,42 @@ class Whisper:
         audio = numpy.frombuffer(pcm, dtype=numpy.int16).astype(numpy.float32) / 32768.0
         segments, _ = self.model.transcribe(audio, language="es", beam_size=3, initial_prompt=prompt, vad_filter=True,
                                             condition_on_previous_text=False, without_timestamps=True)
-        return " ".join(s.text.strip() for s in segments).strip()
+        return " ".join(s.text.strip() for s in segments if is_speech(s)).strip()
+
+
+# What Whisper writes over noise or silence, learnt from subtitled videos; never a real order.
+HALLUCINATION = re.compile(r"amara\.org|subt[ií]tulos (realizados|por)|gracias por ver|suscr[ií]bete", re.I)
+
+
+def is_speech(segment):
+    """Whisper's own thresholds for "this was noise": no speech and low confidence, or a looping repetition.
+    Dropping a segment is safe: with nothing left, the order falls back to what Vosk heard."""
+    if segment.no_speech_prob > 0.6 and segment.avg_logprob < -1.0:
+        return False
+    return segment.compression_ratio <= 2.4 and not HALLUCINATION.search(segment.text)
+
+
+# How Whisper may spell "Jarvis" in Spanish: Jarvis, Yarvis, Harvis, Charvis, Jarbis, Jervis...
+JARVIS_LIKE = r"(?:j|y|ll|h|ch|sh|g|dj)[aáeé]r{0,2}[vb][ií]e?s?"
+
+
+def wake_pattern(wake_word):
+    return re.compile(r"\b%s\b" % (JARVIS_LIKE if wake_word == "jarvis" else re.escape(wake_word)), re.I)
 
 
 class Listener:
     """Runs in a background thread. on_wake() fires when the wake word is heard, on_command(texts) with what followed
-    (the recognizer's alternatives, most likely first)."""
+    (the recognizer's alternatives, most likely first), on_reject(text) when Whisper shows the wake word was a mishearing.
+    """
 
     def __init__(self, model_dir, on_wake, on_command, on_idle, wake_word="jarvis", enabled=lambda: True, debug_wav=None,
-                 transcribe=None, wake_enabled=lambda: True, mic=lambda: None):
+                 transcribe=None, wake_enabled=lambda: True, mic=lambda: None, on_reject=lambda text: None,
+                 before_wake=None):
         self.model_dir, self.wake_word, self.debug_wav, self.audio = model_dir, wake_word, debug_wav, []
         self.transcribe, self.wake_enabled, self.mic = transcribe, wake_enabled, mic
+        self.on_reject, self.wake_audio, self.wake_re = on_reject, b"", wake_pattern(wake_word)
+        # Orders that may come before the wake word ("Buenos días, Jarvis"); anything else ending in it is ignored.
+        self.before_wake, self.pre_audio = re.compile(before_wake, re.I) if before_wake else None, b""
         self.armed, self.followup, self.cancelled = None, False, False
         self.on_wake, self.on_command, self.on_idle, self.enabled = on_wake, on_command, on_idle, enabled
         self.status = "arrancando"
@@ -220,7 +245,8 @@ class Listener:
                     cmd = self._command_recognizer(vosk, model)
                     cmd_until = time.time() + armed[1]
                     continue
-                if armed or not self.wake_enabled():
+                # While a reply is being spoken (armed, not yet due) the wake word still counts: it cuts Jarvis off.
+                if not self.wake_enabled():
                     continue
                 recent.append((fed, data))
                 fed += len(data)
@@ -232,13 +258,23 @@ class Listener:
                 hit = next((w for w in words if w["word"] == self.wake_word), None)
                 if not hit:
                     continue
-                self.followup = False
+                self.armed, self.followup = None, False
                 self.on_wake(False)
                 cmd = self._command_recognizer(vosk, model)
                 cmd_until = time.time() + 7
                 # Whatever was said right after the wake word ("Jarvis, pon música") is already buffered: replay it.
                 start = int(hit["end"] * RATE * 2)
                 start -= start % 2
+                # The wake word itself, so Whisper can check it later: Vosk's tiny grammar maps "la", "lo" or a
+                # streamer's voice to "jarvis" (about 1 in 4 orders in the log were never meant for Jarvis).
+                begin = int(max(0.0, hit.get("start", hit["end"]) - 0.3) * RATE * 2)
+                begin -= begin % 2
+                self.wake_audio = b"".join(chunk[max(0, begin - offset):start - offset] for offset, chunk in recent
+                                           if offset + len(chunk) > begin and offset < start)
+                if self.before_wake:
+                    pre = max(0, begin - RATE * 2 * 3)
+                    self.pre_audio = b"".join(chunk[max(0, pre - offset):begin - offset] for offset, chunk in recent
+                                              if offset + len(chunk) > pre and offset < begin)
                 done = False
                 for offset, chunk in recent:
                     if offset + len(chunk) <= start:
@@ -254,6 +290,10 @@ class Listener:
                 continue
             self.audio.append(data)
             finished = cmd.AcceptWaveform(data) and self._finish(cmd, final=False)
+            # Vosk only closes an utterance of pure silence after ~5 s; 1.2 s of nothing after "Jarvis" is enough.
+            if not finished and self.pre_audio and sum(map(len, self.audio)) >= RATE * 2 * 1.2 and not json.loads(
+                    cmd.PartialResult()).get("partial"):
+                finished = self._before_wake()
             # Someone still mid-sentence at the deadline gets a few more seconds instead of being cut off.
             if not finished and time.time() > cmd_until and not (
                     time.time() < cmd_until + 8 and json.loads(cmd.PartialResult()).get("partial")):
@@ -264,11 +304,30 @@ class Listener:
                 recent.clear()
 
     def _command_recognizer(self, vosk, model):
-        self.audio = []
+        self.audio, self.wake_audio, self.pre_audio = [], b"", b""
         rec = vosk.KaldiRecognizer(model, RATE)
         # The small model often gets one word wrong; the caller picks the first alternative the assistant understands.
         rec.SetMaxAlternatives(5)
         return rec
+
+    def _before_wake(self):
+        """Nothing followed the wake word: it may have closed the order ("¿Qué tengo hoy, Jarvis?")."""
+        pre, self.pre_audio = self.pre_audio, b""
+        if not self.transcribe:
+            return False
+        try:
+            said = self.transcribe(pre + self.wake_audio)
+        except Exception:
+            return False
+        wakes = list(self.wake_re.finditer(said))
+        if not wakes:
+            return False
+        before = said[:wakes[-1].start()].rstrip(" ,.;:!?¡¿")
+        if not self.before_wake.search(before):
+            return False
+        self._save_audio()
+        self.on_command([before])
+        return True
 
     def _finish(self, rec, final):
         result = json.loads(rec.FinalResult() if final else rec.Result())
@@ -287,10 +346,19 @@ class Listener:
         self._save_audio()
         if self.transcribe:
             try:
-                better = self.transcribe(b"".join(self.audio))
+                better = self.transcribe(self.wake_audio + b"".join(self.audio))
             except Exception:
                 better = ""
-            better = re.sub(r"^\W*%s\W*" % re.escape(self.wake_word), "", better, flags=re.I).strip()
+            if self.wake_audio and better:
+                said = self.wake_re.search(better)
+                if not said:
+                    # Whisper heard the whole thing and no wake word in it; an empty transcription (Whisper not loaded
+                    # yet, or only noise) can't tell, so that case keeps trusting Vosk.
+                    self.on_reject(better)
+                    self.on_idle(True)
+                    return True
+                better = better[said.end():]
+            better = re.sub(r"^\W*(%s)?\W*" % self.wake_re.pattern, "", better, flags=re.I).strip()
             if better and better not in texts:
                 texts.insert(0, better)
         self.on_command(texts)

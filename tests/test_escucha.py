@@ -1,0 +1,158 @@
+import json
+import os
+import sys
+import types
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import jarvis  # noqa: E402
+
+
+class FakeRecognizer:
+    def __init__(self, model, rate, grammar=None):
+        self.grammar = grammar
+
+    def SetWords(self, on):
+        pass
+
+    def SetMaxAlternatives(self, n):
+        pass
+
+    def AcceptWaveform(self, data):
+        return self.grammar is not None and data == b"JARVIS"
+
+    def Result(self):
+        return json.dumps({"result": [{"word": "jarvis", "end": 0.0}]})
+
+    def PartialResult(self):
+        return json.dumps({"partial": ""})
+
+
+class FakeMic:
+    def __init__(self, chunks):
+        self.chunks = list(chunks)
+
+    def read(self):
+        return self.chunks.pop(0) if self.chunks else b"\0\0"
+
+
+class InterruptTest(unittest.TestCase):
+    def test_wake_word_cuts_a_reply_being_spoken(self):
+        woke = []
+        listener = jarvis.Listener(os.devnull, woke.append, lambda t: None, lambda f: None)
+        listener.listen_now(delay=60, timeout=6, followup=True)  # Jarvis is still talking for a minute
+        mic = FakeMic([b"\0\0", b"JARVIS"])
+        reads = iter(range(4))
+        listener.enabled = lambda: next(reads, None) is not None
+        listener._loop(types.SimpleNamespace(KaldiRecognizer=FakeRecognizer), None, mic)
+        self.assertEqual(woke, [False])
+        self.assertIsNone(listener.armed)
+
+
+class FakeResult:
+    def __init__(self, text):
+        self.text = text
+
+    def Result(self):
+        return json.dumps({"text": self.text})
+
+    FinalResult = Result
+
+
+class WakeCheckTest(unittest.TestCase):
+    def finish(self, whisper_text, vosk_text="pon musica", wake_audio=b"WAKE"):
+        calls = {"command": [], "reject": [], "idle": []}
+        listener = jarvis.Listener(os.devnull, lambda f: None, calls["command"].append, calls["idle"].append,
+                                   transcribe=lambda pcm: whisper_text, on_reject=calls["reject"].append)
+        listener.audio, listener.wake_audio = [b"ORDER"], wake_audio
+        listener._finish(FakeResult(vosk_text), final=False)
+        return calls
+
+    def test_whisper_hearing_no_wake_word_drops_the_order(self):
+        for heard in ("La.", "Y a Polonia, fíjate que yo creo que es...", "No se ve mucho."):
+            calls = self.finish(heard)
+            self.assertEqual(calls["command"], [], heard)
+            self.assertEqual(calls["reject"], [heard])
+            self.assertEqual(calls["idle"], [True])  # silent: no "didn't understand" beep for a false alarm
+
+    def test_real_orders_pass_without_the_wake_word(self):
+        for heard in ("Jarvis, pon la música.", "Yarvis sube el volumen", "Oye, Járvis, pon la música"):
+            calls = self.finish(heard)
+            self.assertEqual(calls["reject"], [], heard)
+            self.assertNotRegex(calls["command"][0][0], r"(?i)arvis")
+
+    def test_unverifiable_cases_trust_vosk(self):
+        self.assertEqual(self.finish("")["command"], [["pon musica"]])  # Whisper not loaded or only noise
+        followup = self.finish("pon la música", wake_audio=b"")  # conversation turn: no wake word expected
+        self.assertEqual(followup["command"], [["pon la música", "pon musica"]])
+
+    def test_wake_spellings(self):
+        match = jarvis.wake_pattern("jarvis").search
+        for word in ("Jarvis", "jarvis", "Yarvis", "Harvis", "Charvis", "Jarbis", "Jervis", "Járvis", "Harvies", "Jarvies"):
+            self.assertTrue(match("oye %s pon" % word), word)
+        for text in ("la", "Travis", "Davis", "harvest", "jardín", "chaval"):
+            self.assertFalse(match(text), text)
+        self.assertTrue(jarvis.wake_pattern("viernes").search("Viernes, pon música"))
+
+
+class TrailingRecognizer(FakeRecognizer):
+    """Wake grammar fires on the chunk of b"J"; the order recognizer only ever hears silence."""
+
+    def AcceptWaveform(self, data):
+        return self.grammar is not None and data[:1] == b"J"
+
+    def Result(self):
+        return json.dumps({"result": [{"word": "jarvis", "start": 1.0, "end": 1.1}]})
+
+
+class TrailingWakeTest(unittest.TestCase):
+    BEFORE = r"(buenos d[ií]as|qu[eé] (tengo|me toca)( hoy)?)\W*$"
+
+    def run_loop(self, whisper_text):
+        calls, heard = {"command": [], "idle": []}, []
+
+        def transcribe(pcm):
+            heard.append(pcm)
+            return whisper_text
+
+        listener = jarvis.Listener(os.devnull, lambda f: None, calls["command"].append, calls["idle"].append,
+                                   transcribe=transcribe, before_wake=self.BEFORE)
+        chunks = [b"P" * jarvis.CHUNK] * 10 + [b"J" * jarvis.CHUNK] + [b"\0" * jarvis.CHUNK] * 30
+        mic = FakeMic(chunks)
+        reads = iter(range(len(chunks)))
+        listener.enabled = lambda: next(reads, None) is not None
+        listener._loop(types.SimpleNamespace(KaldiRecognizer=TrailingRecognizer), None, mic)
+        return calls, heard
+
+    def test_greeting_before_the_wake_word_is_the_order(self):
+        calls, heard = self.run_loop("Buenos días, Jarvis.")
+        self.assertEqual(calls["command"], [["Buenos días"]])
+        self.assertTrue(heard[0].startswith(b"P"))  # Whisper got what was said before "Jarvis"
+
+    def test_question_before_the_wake_word(self):
+        calls, _ = self.run_loop("¿Qué tengo hoy, Yarvis?")
+        self.assertEqual(calls["command"], [["¿Qué tengo hoy"]])
+
+    def test_other_talk_ending_in_jarvis_is_not_an_order(self):
+        calls, _ = self.run_loop("y entonces se lo dije a Jarvis")
+        self.assertEqual(calls["command"], [])
+
+
+class WhisperFilterTest(unittest.TestCase):
+    def seg(self, text, no_speech=0.1, logprob=-0.3, ratio=1.2):
+        return types.SimpleNamespace(text=text, no_speech_prob=no_speech, avg_logprob=logprob, compression_ratio=ratio)
+
+    def test_real_orders_pass(self):
+        self.assertTrue(jarvis.is_speech(self.seg(" sube el volumen")))
+        # Unsure but speech-like: still kept, the brain copes with ASR slips.
+        self.assertTrue(jarvis.is_speech(self.seg("pon la musica", no_speech=0.7, logprob=-0.5)))
+
+    def test_noise_and_subtitle_hallucinations_are_dropped(self):
+        self.assertFalse(jarvis.is_speech(self.seg("Gracias.", no_speech=0.8, logprob=-1.3)))
+        self.assertFalse(jarvis.is_speech(self.seg("Subtítulos realizados por la comunidad de Amara.org")))
+        self.assertFalse(jarvis.is_speech(self.seg("sí sí sí sí sí sí sí sí sí sí", ratio=3.1)))
+
+
+if __name__ == "__main__":
+    unittest.main()
