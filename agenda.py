@@ -52,7 +52,8 @@ def read_events(text):
         if cur is None:
             continue
         if line == "END:VEVENT":
-            events.append(cur)
+            if not cur.get("broken"):
+                events.append(cur)
             cur = None
             continue
         if line in ("BEGIN:VALARM", "END:VALARM"):
@@ -62,23 +63,36 @@ def read_events(text):
         if alarm or not m:
             continue
         name, params, value = m.group(1).upper(), m.group(2), m.group(3)
-        if name == "UID":
-            cur["uid"] = value
-        elif name == "SUMMARY":
-            cur["summary"] = _unescape(value)
-        elif name == "STATUS":
-            cur["status"] = value.upper()
-        elif name == "DTSTART":
-            cur["start"] = _ics_date(params, value)
-        elif name == "DTEND":
-            cur["end"] = _ics_date(params, value)
-        elif name == "RECURRENCE-ID":
-            cur["recid"] = _ics_date(params, value)
-        elif name == "EXDATE":
-            cur["ex"].update(_local(_ics_date(params, x)) for x in value.split(",") if x.strip())
-        elif name == "RRULE":
-            cur["rule"] = {k.upper(): v for k, v in (kv.split("=", 1) for kv in value.split(";") if "=" in kv)}
+        try:
+            _read_property(cur, name, params, value)
+        except (ValueError, KeyError):
+            # One badly written event is skipped instead of taking the whole briefing down.
+            cur["broken"] = True
     return events
+
+
+def _read_property(cur, name, params, value):
+    if name == "UID":
+        cur["uid"] = value
+    elif name == "SUMMARY":
+        cur["summary"] = _unescape(value)
+    elif name == "STATUS":
+        cur["status"] = value.upper()
+    elif name == "DTSTART":
+        cur["start"] = _ics_date(params, value)
+    elif name == "DTEND":
+        cur["end"] = _ics_date(params, value)
+    elif name == "RECURRENCE-ID":
+        cur["recid"] = _ics_date(params, value)
+    elif name == "EXDATE":
+        cur["ex"].update(_local(_ics_date(params, x)) for x in value.split(",") if x.strip())
+    elif name == "RRULE":
+        rule = {k.upper(): v for k, v in (kv.split("=", 1) for kv in value.split(";") if "=" in kv)}
+        # Checked now so a bad UNTIL or COUNT skips this event here rather than failing the whole day later.
+        int(rule.get("COUNT") or 0), int(rule.get("INTERVAL") or 1)
+        if rule.get("UNTIL"):
+            _ics_date("", rule["UNTIL"])
+        cur["rule"] = rule
 
 
 def _add_months(d, n):
@@ -95,7 +109,7 @@ def _occurrences(start, rule):
     if not rule:
         yield start
         return
-    step = int(rule.get("INTERVAL") or 1)
+    step = max(1, int(rule.get("INTERVAL") or 1))
     freq = rule.get("FREQ")
     if freq == "DAILY":
         for k in range(20000):

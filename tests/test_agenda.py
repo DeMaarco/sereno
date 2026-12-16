@@ -78,6 +78,12 @@ class IcsTest(unittest.TestCase):
                    ["UID:y", "DTSTART:20261215T090000", "SUMMARY:Mañana"])
         self.assertEqual(agenda.day_events(text, DAY), [])
 
+    def test_a_malformed_event_is_skipped_not_fatal(self):
+        text = ics(["UID:a", "DTSTART:20261314T090000", "SUMMARY:Roto"],
+                   ["UID:b", "DTSTART:20261214T090000", "RRULE:FREQ=DAILY;INTERVAL=0;COUNT=5", "SUMMARY:Bien"],
+                   ["UID:c", "DTSTART:20261214T110000", "RRULE:FREQ=DAILY;UNTIL=2026", "SUMMARY:Raro"])
+        self.assertEqual([e["title"] for e in agenda.day_events(text, DAY)], ["Bien"])
+
     def test_monthly_on_the_31st_clamps_like_the_widget(self):
         text = ics(["UID:m", "DTSTART:20270131T200000", "RRULE:FREQ=MONTHLY;COUNT=3", "SUMMARY:Mes"])
         self.assertEqual([e["title"] for e in agenda.day_events(text, datetime.date(2027, 2, 28))], ["Mes"])
