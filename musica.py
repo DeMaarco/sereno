@@ -188,6 +188,8 @@ class Spotify:
             if time.time() > deadline:
                 return None
             if not opened:
+                if not self.can_open():
+                    return None
                 self.open_app()
                 opened = True
             time.sleep(1.5)

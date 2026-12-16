@@ -83,6 +83,11 @@ class SpotifyTest(unittest.TestCase):
         self.assertEqual(sp.opened, 0)
         self.assertEqual(sp.calls[-1][1], "/me/player/play?device_id=phone")
 
+    def test_while_gaming_a_closed_spotify_is_not_opened(self):
+        sp = FakeSpotify(self.path, [], prefer_pc=True, gaming=True)
+        self.assertIsNone(sp._device())
+        self.assertEqual(sp.opened, 0)
+
     def test_closed_spotify_is_opened_first(self):
         sp = FakeSpotify(self.path, [])
         sp.play("aitana", "artista")
