@@ -101,7 +101,7 @@ python -m unittest discover -s tests
 - **Gmail:** activa la verificación en dos pasos, crea una
   [contraseña de aplicación](https://myaccount.google.com/apppasswords) y guárdala en `data/correo.json`:
   `{"usuario": "tu@gmail.com", "clave_app": "xxxx xxxx xxxx xxxx"}`. La cuenta se abre solo en lectura.
-- **Spotify:** crea una app en [developer.spotify.com](https://developer.spotify.com/dashboard) con la URI de redirección
+- **Spotify (necesita Premium):** sin él, la música se busca en YouTube. Crea una app en [developer.spotify.com](https://developer.spotify.com/dashboard) con la URI de redirección
   `http://127.0.0.1:8800/spotify/callback`. Después abre `http://localhost:8800/spotify` y pega el Client ID.
 - **Calendario:** en la carpeta `agenda_dir` de la config, crea un `config.txt` con una URL de calendario ICS por
   línea. Por ejemplo, la «dirección secreta en formato iCal» de Google Calendar.
@@ -127,6 +127,46 @@ Empieza con «Jarvis» y después la orden.
 | Irse a dormir | «Buenas noches»: pregunta si apaga el PC y te deja 15 s para cancelar |
 
 Mientras juegas, Sereno libera la GPU, guarda los avisos para el final de la partida y luego te resume la sesión.
+
+## Cómo funciona por dentro
+
+Cada orden sigue este camino:
+
+1. **Escuchar.** Vosk escucha todo el rato sin conexión, pero solo reconoce la palabra de activación. Al oírla, suena un
+   aviso y empieza a grabar.
+2. **Transcribir.** faster-whisper pasa a texto lo que dices y comprueba que de verdad dijiste «Jarvis». Así evita que se
+   despierte con la tele.
+3. **Decidir.** El cerebro manda la frase a qwen con la lista de herramientas, y qwen devuelve en JSON qué hacer y con
+   qué datos. Si qwen no está disponible, decide con reglas; si hace falta internet, se lo pregunta a Claude.
+4. **Hacer y responder.** El panel ejecuta la acción y Kokoro dice la respuesta. Lo que preguntes desde la tablet sigue
+   el mismo camino.
+
+| Fichero | Qué hace |
+| --- | --- |
+| `server.py` | El panel: servidor web, ejecuta las acciones y coordina lo demás |
+| `jarvis.py` | Micrófono, palabra de activación, transcripción y voz |
+| `cerebro.py` | Instrucciones y esquema de herramientas para el modelo, local primero y Claude de respaldo |
+| `asistente.py` | Reglas para entender órdenes sin modelo, como horas, volumen o apagado |
+| `correo.py` | Gmail por IMAP en solo lectura, clasificación y seguimiento de candidaturas |
+| `agenda.py` | Briefing de buenos días a partir de calendarios ICS |
+| `musica.py` | Spotify por su API y YouTube |
+| `partida.py` | Modo partida: detecta el juego, cuenta la sesión y la resume |
+| `recordatorios.py` | Alarmas y recordatorios, guardados en disco |
+| `memoria.py` | Lo que le pides que recuerde, en SQLite |
+| `notificaciones.py` | Lee las notificaciones de Windows |
+| `ventanas.py`, `archivos.py`, `tiempo.py` | Ventanas, archivos y el tiempo (Open-Meteo, sin clave) |
+| `web/` | La página del panel y la de la tablet |
+
+## Problemas frecuentes
+
+| Qué pasa | Qué mirar |
+| --- | --- |
+| No se despierta | Que el micrófono sea el predeterminado de Windows. Con altavoces puede oírse a sí mismo: mejor con cascos |
+| Tarda mucho o dice que no ha podido | Que Ollama esté abierto (`ollama ps`) y que la GPU tenga VRAM libre |
+| No habla por el PC | Faltan los ficheros de `models/kokoro/`. El estado del panel dice «sin kokoro» y la voz sale por el móvil |
+| La tablet no entra | La consola muestra «Bloqueado: IP…». Permítela con `python server.py --permitir IP` |
+| El correo da error | IMAP activado en Gmail y una contraseña de aplicación, no la de tu cuenta |
+| La música sale en YouTube y no en Spotify | Spotify no está conectado en `/spotify`, o la cuenta no es Premium |
 
 ## Privacidad
 
