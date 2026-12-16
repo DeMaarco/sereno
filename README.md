@@ -47,20 +47,89 @@ Un benchmark propio pasa 117 órdenes reales de voz por el modelo, tres veces ca
 | --- | --- | --- | --- |
 | qwen3.5:9b | 95 % (111/117) | 1,07 s | 5,5 GB |
 
-También se mide cuántos FPS le quita a un juego tener el asistente encendido. Además hay unos 140 tests unitarios:
+También se mide cuántos FPS le quita a un juego tener el asistente encendido. Además hay 154 tests unitarios:
 
 ```
 python -m unittest discover -s tests
 ```
 
-## Puesta en marcha
+## Requisitos
 
-1. Python 3.12 y `pip install -r requirements.txt`.
-2. [Ollama](https://ollama.com) con `ollama pull qwen3.5:9b`.
-3. Los modelos en `models/`: `vosk-model-small-es-0.42`, `whisper` y `kokoro`.
-4. Copia `panel-config.example.json` a `panel-config.json` y cambia el PIN.
-5. Opcional: el [Claude Code CLI](https://claude.com/claude-code) para las consultas a internet, y una contraseña de
-   aplicación de Google en `data/correo.json` (`{"usuario": ..., "clave_app": ...}`) para el correo.
-6. `Iniciar panel.bat` y abre `http://localhost:8800`.
+- Windows 10 u 11.
+- Python 3.12.
+- Una GPU NVIDIA con unos 6 GB de VRAM libres para el modelo local. Sin GPU funciona, pero más lento.
+- Un micrófono. Con cascos va mejor, porque no oye su propia voz.
 
-Todo lo personal (`data/`, `panel-config.json`, los modelos) se queda fuera del repositorio.
+## Instalación
+
+1. **Clona el repo e instala las dependencias:**
+
+   ```
+   git clone https://github.com/Jaferdi/sereno.git
+   cd sereno
+   pip install -r requirements.txt
+   ```
+
+2. **Instala [Ollama](https://ollama.com) y descarga el modelo:**
+
+   ```
+   ollama pull qwen3.5:9b
+   ```
+
+3. **Descarga los modelos de voz en `models/`:**
+
+   | Carpeta | Qué es | De dónde |
+   | --- | --- | --- |
+   | `models/vosk-model-small-es-0.42/` | Detecta la palabra de activación | [alphacephei.com/vosk/models](https://alphacephei.com/vosk/models), descomprimido |
+   | `models/kokoro/` | La voz: `kokoro-v1.0.onnx` y `voices-v1.0.bin` | [kokoro-onnx, releases](https://github.com/thewh1teagle/kokoro-onnx/releases) |
+   | `models/whisper/` | Transcripción (faster-whisper small) | Se descarga sola la primera vez |
+
+4. **Crea tu configuración:** copia `panel-config.example.json` como `panel-config.json` y cambia como mínimo:
+
+   | Clave | Para qué |
+   | --- | --- |
+   | `pin` | El PIN que pide el panel desde otro dispositivo |
+   | `ciudad` | Tu ciudad para el tiempo, por ejemplo `"Granada"` |
+   | `allowed_ips` | Las IP de la tablet o el móvil que pueden entrar. Si está vacía, nadie de fuera entra |
+   | `local_model` | Otro modelo de Ollama, si no quieres `qwen3.5:9b` |
+   | `wake_word` | La palabra para llamarlo (por defecto `jarvis`) |
+
+5. **Arranca** con `Iniciar panel.bat` (o `python server.py`) y abre `http://localhost:8800`.
+
+### Opcional
+
+- **Gmail:** activa la verificación en dos pasos, crea una
+  [contraseña de aplicación](https://myaccount.google.com/apppasswords) y guárdala en `data/correo.json`:
+  `{"usuario": "tu@gmail.com", "clave_app": "xxxx xxxx xxxx xxxx"}`. La cuenta se abre solo en lectura.
+- **Spotify:** crea una app en [developer.spotify.com](https://developer.spotify.com/dashboard) con la URI de redirección
+  `http://127.0.0.1:8800/spotify/callback`. Después abre `http://localhost:8800/spotify` y pega el Client ID.
+- **Calendario:** en la carpeta `agenda_dir` de la config, crea un `config.txt` con una URL de calendario ICS por
+  línea. Por ejemplo, la «dirección secreta en formato iCal» de Google Calendar.
+- **Internet:** con el [Claude Code CLI](https://claude.com/claude-code) instalado y con la sesión iniciada, responde
+  preguntas que necesitan internet y toma el relevo mientras juegas.
+- **Tablet o móvil:** permite su IP con `python server.py --permitir 192.168.1.50` y abre
+  `http://IP-DEL-PC:8800` desde el dispositivo.
+
+## Qué le puedes decir
+
+Empieza con «Jarvis» y después la orden.
+
+| Para | Ejemplos |
+| --- | --- |
+| Empezar el día | «Buenos días», «¿qué tengo hoy?» |
+| Correo | «¿Tengo correo?», «¿me ha contestado alguna empresa?», «¿cómo van mis candidaturas?» |
+| Música y vídeo | «Pon Aitana», «pon mi lista del gimnasio», «pon el último vídeo de un canal» |
+| El tiempo | «¿Qué tiempo hace?», «¿va a llover mañana en Sevilla?» |
+| Recordatorios | «Avísame en 20 minutos de sacar la ropa», «pon una alarma a las 7 y media» |
+| El PC | «Sube el volumen», «cierra Discord», «minimiza todo», «¿cómo va el PC?» |
+| Archivos | «Busca el PDF del contrato», «¿qué hay en Descargas?» |
+| Memoria | «Recuerda que juego los martes», «olvida eso» |
+| Irse a dormir | «Buenas noches»: pregunta si apaga el PC y te deja 15 s para cancelar |
+
+Mientras juegas, Sereno libera la GPU, guarda los avisos para el final de la partida y luego te resume la sesión.
+
+## Privacidad
+
+- El audio y los correos se procesan en tu PC.
+- A Claude solo le llega el texto de la orden y el contexto que necesita, y solo cuando hace falta internet o mientras juegas. Nunca el audio ni tus correos.
+- `data/`, `panel-config.json` y `models/` están en `.gitignore`.
