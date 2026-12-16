@@ -9,7 +9,7 @@ import time
 from ctypes import wintypes
 
 GAME_DIRS = (r"\steamapps\common", r"\epic games", r"\riot games", r"\xboxgames", r"\ea games")
-NOT_GAMES = (r"\launcher", r"\riot client", "crashhandler", "crashreport", "easyanticheat", r"\redist",
+NOT_GAMES = (r"\launcher", r"\epic online services", r"\riot client","crashhandler", "crashreport", "easyanticheat", r"\redist",
              r"\wallpaper_engine", r"\steamworks shared", r"\steamvr")
 GRACE = 2  # polls without the game before the session counts as over: a relaunch or loading screen is not an end
 MIN_SUMMARY = 10 * 60
@@ -47,6 +47,29 @@ def running_game():
     if not ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) and state.value == 3:
         return ""
     return None
+
+
+class GameMode:
+    """On as soon as a game shows up, off only after `grace` polls without it: fullscreen detection drops on every
+    alt-tab, and each false end reloaded the local model into the VRAM the game was using."""
+
+    def __init__(self, grace=6):
+        self.grace, self.on, self.missing = grace, False, 0
+
+    def update(self, playing):
+        """'start', 'end' or None."""
+        if playing:
+            self.missing = 0
+            if not self.on:
+                self.on = True
+                return "start"
+            return None
+        if self.on:
+            self.missing += 1
+            if self.missing >= self.grace:
+                self.on = False
+                return "end"
+        return None
 
 
 def spoken_duration(secs):

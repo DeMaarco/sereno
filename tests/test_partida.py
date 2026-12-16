@@ -19,9 +19,26 @@ class GameNameTest(unittest.TestCase):
     def test_tools_and_launchers_are_not_games(self):
         for path in (r"J:\SteamLibrary\steamapps\common\wallpaper_engine\wallpaper32.exe",
                      r"C:\Program Files\Epic Games\Launcher\Portal\Binaries\EpicGamesLauncher.exe",
+                     r"C:\Program Files (x86)\Epic Games\Epic Online Services\EpicOnlineServicesUserHelper.exe",
                      r"C:\Riot Games\Riot Client\RiotClientServices.exe",
                      r"C:\Windows\explorer.exe"):
             self.assertIsNone(partida._game_name(path), path)
+
+
+class GameModeTest(unittest.TestCase):
+    def test_alt_tab_does_not_end_game_mode(self):
+        # Fullscreen detection flickers on alt-tab; each false "end" reloaded the model into VRAM mid-game.
+        mode = partida.GameMode(grace=3)
+        self.assertEqual(mode.update(True), "start")
+        self.assertEqual([mode.update(x) for x in (False, False, True, False, True)], [None] * 5)
+        self.assertTrue(mode.on)
+
+    def test_ends_after_grace_polls_without_game(self):
+        mode = partida.GameMode(grace=3)
+        mode.update(True)
+        self.assertEqual([mode.update(False) for _ in range(3)], [None, None, "end"])
+        self.assertFalse(mode.on)
+        self.assertEqual(mode.update(True), "start")
 
 
 class SessionTest(unittest.TestCase):

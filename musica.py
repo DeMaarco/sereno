@@ -47,8 +47,12 @@ class NotLinked(Exception):
 
 
 class Spotify:
-    def __init__(self, path, redirect_uri, open_app=lambda: os.startfile("spotify:")):
+    def __init__(self, path, redirect_uri, open_app=lambda: os.startfile("spotify:"), prefer_pc=lambda: True,
+                 can_open=lambda: True):
+        """prefer_pc(): music asked for by voice plays on this PC (opening Spotify if needed), not on the phone.
+        can_open(): False while gaming, when popping up the Spotify window would pull the player out of the game."""
         self.path, self.redirect_uri, self.open_app = path, redirect_uri, open_app
+        self.prefer_pc, self.can_open = prefer_pc, can_open
         self.lock = threading.Lock()
         self.access, self.expires, self.pending = None, 0.0, {}
 
@@ -166,17 +170,21 @@ class Spotify:
         artists = ", ".join(a["name"] for a in item.get("artists", [])[:2])
         return {"uris": [item["uri"]]}, "%s, de %s" % (item["name"], artists) if artists else item["name"]
 
-    def _device(self, wait=12):
+    def _device(self, wait=20):
+        # A cold-started Spotify took longer than 12 s to show up as a device.
         deadline = time.time() + wait
-        opened = False
+        opened, host = False, socket.gethostname().lower()
         while True:
             devices = [d for d in self._api("GET", "/me/player/devices").get("devices", [])
                        if d.get("id") and not d.get("is_restricted")]
-            if devices:
-                host = socket.gethostname().lower()
-                return (next((d for d in devices if d.get("is_active")), None)
-                        or next((d for d in devices if d.get("name", "").lower() == host), None)
-                        or next((d for d in devices if d.get("type") == "Computer"), None) or devices[0])["id"]
+            pc = (next((d for d in devices if d.get("name", "").lower() == host), None)
+                  or next((d for d in devices if d.get("type") == "Computer"), None))
+            active = next((d for d in devices if d.get("is_active")), None)
+            if pc and self.prefer_pc():
+                return pc["id"]
+            # Wanting the PC, wait for its Spotify to come up before settling for the phone.
+            if devices and (not self.prefer_pc() or not self.can_open() or opened and time.time() > deadline):
+                return (active or pc or devices[0])["id"]
             if time.time() > deadline:
                 return None
             if not opened:

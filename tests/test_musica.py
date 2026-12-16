@@ -14,8 +14,9 @@ TRACK = {"tracks": {"items": [{"uri": "spotify:track:1", "name": "No puedo vivir
 
 
 class FakeSpotify(musica.Spotify):
-    def __init__(self, path, devices):
-        super().__init__(path, "http://127.0.0.1:8800/spotify/callback", open_app=self._open)
+    def __init__(self, path, devices, prefer_pc=False, gaming=False):
+        super().__init__(path, "http://127.0.0.1:8800/spotify/callback", open_app=self._open,
+                         prefer_pc=lambda: prefer_pc, can_open=lambda: not gaming)
         self.devices, self.calls, self.opened = devices, [], 0
 
     def _open(self):
@@ -62,6 +63,25 @@ class SpotifyTest(unittest.TestCase):
         sp = FakeSpotify(self.path, [{"id": "phone", "type": "Smartphone"}, {"id": "pc", "is_active": True}])
         self.assertEqual(sp.play("no puedo vivir sin ti diana"), "Pongo No puedo vivir sin ti, de Aitana.")
         self.assertEqual(sp.calls[-1], ("PUT", "/me/player/play?device_id=pc", {"uris": ["spotify:track:1"]}))
+
+    def test_pc_wins_over_the_active_phone(self):
+        sp = FakeSpotify(self.path, [{"id": "phone", "type": "Smartphone", "is_active": True},
+                                     {"id": "pc2", "type": "Computer"}], prefer_pc=True)
+        sp.play("no puedo vivir sin ti")
+        self.assertEqual(sp.calls[-1][1], "/me/player/play?device_id=pc2")
+
+    def test_pc_spotify_is_opened_instead_of_using_the_phone(self):
+        sp = FakeSpotify(self.path, [{"id": "phone", "type": "Smartphone", "is_active": True}], prefer_pc=True)
+        sp.play("no puedo vivir sin ti")
+        self.assertEqual(sp.opened, 1)
+        self.assertEqual(sp.calls[-1][1], "/me/player/play?device_id=pc")
+
+    def test_while_gaming_the_phone_is_used_rather_than_popping_spotify_up(self):
+        sp = FakeSpotify(self.path, [{"id": "phone", "type": "Smartphone", "is_active": True}], prefer_pc=True,
+                         gaming=True)
+        sp.play("no puedo vivir sin ti")
+        self.assertEqual(sp.opened, 0)
+        self.assertEqual(sp.calls[-1][1], "/me/player/play?device_id=phone")
 
     def test_closed_spotify_is_opened_first(self):
         sp = FakeSpotify(self.path, [])
