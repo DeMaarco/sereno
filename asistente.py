@@ -208,7 +208,7 @@ def interpret(raw, ctx):
 
     # Anchored: it shuts the PC down, so "dile buenas noches a mi madre" must not count.
     if re.search(r"^(?:jarvis )?(buenas noches|me voy a (dormir|acostar|la cama)|me acuesto)\b", text):
-        return {"do": "goodnight", "shutdown": 15,
+        return {"do": "goodnight", "shutdown": 15, "confirm": "Buenas noches. ¿Apago el PC?",
                 "say": "Buenas noches. Apago el PC en 15 segundos; si no quieres, dale a cancelar."}
 
     if re.search(r"\b(suspende|suspender|a dormir|duerme|hibernar?)\b", text):

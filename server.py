@@ -26,6 +26,7 @@ import memoria
 import musica
 import notificaciones
 import partida
+import recordatorios
 import tiempo
 import ventanas
 
@@ -906,44 +907,6 @@ def count_use(key):
             pass
 
 
-class Reminders:
-    def __init__(self, on_fire=None):
-        self.on_fire = on_fire
-        self.lock = threading.Lock()
-        self.pending = []
-        self.fired = []
-        self.next_id = int(time.time())
-
-    def add(self, seconds, text):
-        with self.lock:
-            self.next_id += 1
-            item = {"id": self.next_id, "text": text, "due": int((time.time() + seconds) * 1000)}
-            self.pending.append(item)
-        timer = threading.Timer(seconds, self._fire, args=(item,))
-        timer.daemon = True
-        timer.start()
-        return item
-
-    def _fire(self, item):
-        with self.lock:
-            if item not in self.pending:
-                return
-            self.pending.remove(item)
-            self.fired = [f for f in self.fired if time.time() * 1000 - f["due"] < 600000] + [item]
-        if self.on_fire:
-            self.on_fire(item)
-
-    def cancel_all(self):
-        with self.lock:
-            n = len(self.pending)
-            self.pending = []
-        return n
-
-    def snapshot(self):
-        with self.lock:
-            return {"reminders": [dict(r) for r in self.pending], "alerts": [dict(f) for f in self.fired]}
-
-
 class KEYBDINPUT(ctypes.Structure):
     _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
                 ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
@@ -1254,7 +1217,6 @@ def execute(intent):
             press_keys("media_play_pause")
         secs = intent.get("shutdown")
         if secs:
-            # No question first: the countdown itself is the chance to say no, from the panel's cancel button.
             schedule_shutdown(secs)
             extra["cancel"] = "cancelshutdown"
         # With the PC about to go off, keep the screen on so Windows' countdown warning can be seen.
@@ -1287,7 +1249,8 @@ def execute(intent):
 
 
 def park_intent(intent):
-    risky = intent.get("do") == "shutdown_in" or intent.get("op") == "papelera" or (
+    risky = intent.get("do") == "shutdown_in" or (intent.get("do") == "goodnight" and intent.get("shutdown")) or (
+        intent.get("op") == "papelera") or (
         intent.get("do") == "action" and (find_action(intent.get("id")) or {}).get("confirm"))
     if not risky:
         return None
@@ -1823,7 +1786,7 @@ def ip_allowed(ip):
     return ip in ips or ip in ("127.0.0.1", "::1") or ip in own_ips()
 MEDIA = None
 STATS = None
-REMINDERS = Reminders(on_fire=ring_alarm)
+REMINDERS = recordatorios.Reminders(on_fire=ring_alarm, path=os.path.join(BASE, "data", "recordatorios.json"))
 VOICE = Voice()
 BRAIN = cerebro.Brain(CONFIG.get("claude_model", "claude-haiku-5-5"), lambda intent: execute(intent)["reply"],
                       park_intent, confirm_pending, VOICE._log,

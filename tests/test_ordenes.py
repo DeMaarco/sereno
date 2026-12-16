@@ -45,6 +45,17 @@ class ClockTest(unittest.TestCase):
             cerebro.to_intent("recordatorio", {"hora": None, "segundos": None, "texto": "x"}, {})
 
 
+class YesTest(unittest.TestCase):
+    def test_only_a_real_yes_confirms(self):
+        for said in ("sí", "vale, hazlo", "dale", "sí, apágalo"):
+            self.assertTrue(cerebro.is_yes(said), said)
+        for said in ("vale, no lo hagas", "déjalo", "para", "olvídalo", "mejor no", "espera"):
+            self.assertFalse(cerebro.is_yes(said), said)
+
+    def test_goodnight_asks_before_shutting_down(self):
+        self.assertIn("confirm", asistente.interpret("buenas noches", {}))
+
+
 class PrivateModeTest(unittest.TestCase):
     def test_voice_can_enter_private_mode(self):
         for said in ("modo privado", "Jarvis, deja de escucharme", "no me escuches"):
@@ -75,6 +86,14 @@ class WindowTest(unittest.TestCase):
                (3, "#general | Discord", "Discord"), (4, "Documento1 - Word", "WINWORD"),
                (5, "Descargas", "explorer"), (6, "Configuración", "ApplicationFrameHost"),
                (7, "WhatsApp", "WhatsApp.Root")]
+
+    def test_closing_never_guesses_by_title(self):
+        windows = self.WINDOWS + [(8, "Claude Code - Terminal", "WindowsTerminal")]
+        self.assertEqual(ventanas.match_windows("app", windows, closing=True), [])
+        self.assertEqual(ventanas.match_windows("claude", windows, closing=True), [])
+        self.assertEqual(ventanas.match_windows("chrome", windows, closing=True), [1, 2])
+        self.assertEqual(ventanas.match_windows("whatsapp", windows, closing=True), [7])
+        self.assertEqual(ventanas.match_windows("la configuración", windows, closing=True), [6])
 
     def test_matches_by_process_then_title(self):
         self.assertEqual(ventanas.match_windows("Chrome", self.WINDOWS), [1, 2])

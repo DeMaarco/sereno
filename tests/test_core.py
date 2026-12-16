@@ -84,20 +84,21 @@ class BrainToolsTest(unittest.TestCase):
         brain._run_tool("recordar", {"texto": "Su perro se llama Toby"}, {}, {})
         self.assertEqual(saved, ["Su perro se llama Toby"])
 
-    def test_goodnight_shuts_down_in_15_s_without_asking_and_offers_cancel(self):
+    def test_goodnight_asks_then_shuts_down_in_15_s_and_offers_cancel(self):
         self.assertEqual(cerebro.to_intent("buenas_noches", {"segundos": None}, {}),
                          {"do": "goodnight", "say": "", "shutdown": 15})
         self.assertEqual(cerebro.to_intent("buenas_noches", {"segundos": 3600}, {})["shutdown"], 3600)
         rule = asistente.interpret("buenas noches jarvis", {})
         self.assertEqual((rule["do"], rule["shutdown"]), ("goodnight", 15))
-        self.assertNotIn("confirm", rule)
+        self.assertIn("confirm", rule)
 
         ran, parked = [], []
         brain = cerebro.Brain("m", lambda i: ran.append(i) or "", lambda i: parked.append(i), lambda: "",
                               lambda *_: None, ".")
         pending = {}
         brain._run_tool("buenas_noches", {"segundos": None}, {}, pending)
-        self.assertEqual(ran[0]["do"], "goodnight")
+        self.assertEqual(parked[0]["do"], "goodnight")
+        self.assertEqual(ran[0]["do"], "goodnight")  # this fake park() keeps nothing, so it runs
         self.assertEqual(pending, {"cancel": "cancelshutdown"})
 
     def test_a_no_never_confirms_what_is_pending(self):

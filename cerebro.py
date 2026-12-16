@@ -56,7 +56,7 @@ Herramientas:
 - ventana: accion = minimizar_todo (también "enséñame el escritorio") | restaurar_todo | cerrar | minimizar | maximizar | enfocar ("ponme Discord delante"), nombre = el programa (Chrome, Discord, Spotify...; null con minimizar_todo y restaurar_todo). Cerrar es como pulsar la X: el programa puede pedir guardar.
 - recordar: texto = el dato en una frase corta en tercera persona ("Su ciudad es Valencia", "Prefiere la música baja por la noche"), tipo = identidad | preferencia | hecho | proyecto | procedimiento. Úsalo solo cuando te pida que recuerdes algo o te cuente un dato nuevo sobre él que siga siendo verdad mañana; nunca para contestar una pregunta ni para repetir algo que ya sabes. Si contradice algo de "Lo que sabes del usuario", primero usa olvidar con el dato viejo.
 - olvidar: texto = lo que hay que olvidar, con sus palabras clave.
-- buenas_noches: rutina para irse a dormir (cuando diga "buenas noches", "me voy a dormir"...): pausa lo que suene y apaga el PC sin preguntar en 15 segundos (deja "segundos" a null) o dentro del tiempo que diga. Despídete en una frase y dile que si no quiere apagar le dé a cancelar en el panel. Si luego dice que no apagues o que canceles el apagado, usa boton_panel con id cancelshutdown.
+- buenas_noches: rutina para irse a dormir (cuando diga "buenas noches", "me voy a dormir"...): pausa lo que suene y apaga el PC en 15 segundos (deja "segundos" a null) o dentro del tiempo que diga, pero el panel pregunta antes "¿Apago el PC?". Despídete en una frase sin decir que apagas. Si luego dice que no apagues o que canceles el apagado, usa boton_panel con id cancelshutdown.
 %s
 Rutas: empiezan siempre por una de estas carpetas del usuario y usan "/": Escritorio, Documentos, Descargas, Imágenes, Música, Vídeos. Por ejemplo "Escritorio/Proyectos/Notas". No puedes tocar nada fuera de ellas; si te lo piden, dilo. Para listar_carpeta y buscar_archivo deja "respuesta" vacía: el panel dice el resultado.
 Apagar, reiniciar, suspender o programar un apagado nunca se ejecutan directamente: quedan pendientes y el usuario los confirma. Dile que lo confirme diciendo "sí" o con el botón del panel."""
@@ -290,12 +290,18 @@ QUESTION = re.compile(r"^\W*(qu[eé]|c[oó]mo|cu[aá]l(es)?|cu[aá]nto|qui[eé]n
 
 
 YES = re.compile(r"^\W*(s[ií]|vale|venga|dale|claro|ok|okay|adelante|hazlo|confirmo|de acuerdo|perfecto)\b", re.I)
-NO = re.compile(r"\b(no|nunca|espera|cancela|anula)\b", re.I)
+NO = re.compile(r"\b(no|nunca|espera|cancela|anula|d[eé]jalo|olv[ií]dalo|quieto)\b|^\W*para\b", re.I)
+
+
+# After a yes, only a no aimed at the action takes it back: "sí, no te preocupes" is still a yes.
+TAKE_BACK = re.compile(r"\bno (lo |la |le )?(hagas|apagues|borres|sigas)\b|\bmejor no\b", re.I)
 
 
 def is_yes(text):
-    """True for a spoken yes ("sí", "vale, hazlo"); anything with a no in it counts as no unless it starts with yes."""
-    return bool(YES.match(text)) or not NO.search(text)
+    """True for a spoken yes ("sí", "vale, hazlo"); "vale, no lo hagas", "déjalo" or "para" are a no."""
+    if YES.match(text):
+        return not TAKE_BACK.search(text)
+    return not NO.search(text)
 
 
 def is_question(text):
@@ -489,6 +495,8 @@ class Brain:
                 token = self.park(intent)
                 if token:
                     pending["token"] = token
+                    if intent.get("do") == "goodnight":
+                        outputs.append("¿Apago el PC?")
                 else:
                     outputs.append(self.run_intent(intent) or "")
             return " ".join(o for o in outputs if o), False
