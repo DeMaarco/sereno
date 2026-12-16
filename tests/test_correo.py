@@ -332,6 +332,15 @@ class ApplicationsTest(unittest.TestCase):
                    {"tipo": "informativo", "empresa": "Arbol Soft", "puesto": None, "resumen": "x"})
         self.assertEqual(ids(self.apps.items), [("Árbol", None, "en_marcha")])
 
+    def test_a_rules_guess_waits_for_the_model(self):
+        m = msg("rrhh@acme-demo.com", "Tu candidatura", "¿Tienes disponibilidad para una llamada?", mid="<r>")
+        self.assertFalse(self.apply(m, {"tipo": "entrevista", "empresa": "ACME", "puesto": None, "resumen": "x",
+                                        "fuente": "reglas"}))
+        self.assertEqual(self.apps.items, [])
+        self.assertTrue(self.apply(m, {"tipo": "rechazo", "empresa": "ACME", "puesto": None, "resumen": "x",
+                                       "fuente": "llm"}))
+        self.assertEqual(ids(self.apps.items), [("ACME", None, "rechazada")])
+
     def test_informative_replies_do_not_create_applications(self):
         self.apply(msg("lucia.mora@empresa-demo.es", "Nómina", "x", "Lucía", mid="<1>"),
                    {"tipo": "informativo", "empresa": "Empresa", "puesto": None, "resumen": "x"})

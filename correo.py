@@ -599,6 +599,9 @@ class Applications:
         mid = msg["id"]
         if mid in self.seen:
             return False
+        # A rules guess (no model while gaming or with Ollama down) is not stored: the message is retried later.
+        if kind in ("persona", "respuesta") and (analysis or {}).get("fuente") == "reglas":
+            return False
         self.seen.add(mid)
         day = _day(msg)
         if kind == "candidatura":
