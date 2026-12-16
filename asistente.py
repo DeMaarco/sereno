@@ -1,4 +1,5 @@
 """Turns a spoken or typed Spanish sentence into an intent. Pure functions: the server executes the result."""
+import datetime
 import difflib
 import re
 import unicodedata
@@ -16,6 +17,10 @@ APP_WORDS = {
     "desktop": ["escritorio"], "taskmgr": ["administrador de tareas", "tareas"], "settings": ["configuracion", "ajustes"],
     "calc": ["calculadora"], "steam": ["steam"], "gamebar": ["game bar", "barra de juego"],
 }
+
+# Morning briefing. On normalised text (no accents); BEFORE_WAKE is on Whisper's raw text, for "Buenos días, Jarvis".
+BRIEFING = r"\b(buen[oa]s dias|que (tengo|me toca)( para)? hoy|que me toca$|mi agenda|agenda de hoy)\b"
+BEFORE_WAKE = r"(buen[oa]s d[ií]as|qu[eé] (tengo|me toca)( para)?( hoy)?|mi agenda( de hoy)?)\W*$"
 
 HELP = ("Puedo: poner música, pausar, siguiente; subir o bajar el volumen (\"volumen 30\"); volumen por app "
         "(\"Discord al 20\"); cambiar la salida (\"pon los auriculares\"); abrir apps y juegos (\"abre Discord\", "
@@ -65,6 +70,36 @@ def seconds_in(text):
     if unit.startswith("min"):
         return n * 60
     return n
+
+
+def clock_seconds(text, now):
+    """Seconds from now (a datetime) to a clock time said in normalized text ("a las 7 y media de la tarde").
+    Without "de la mañana/tarde/noche", "a las 7" means the next 7 o'clock, morning or evening."""
+    m = re.search(r"\ba las (\d{1,2})(?:[ :](\d{2})\b| y (media|cuarto)| menos (cuarto))?"
+                  r"(?: de la (manana|madrugada|tarde|noche))?", text)
+    if not m:
+        return None
+    h, minute = int(m.group(1)), int(m.group(2) or 0)
+    if m.group(3):
+        minute = 30 if m.group(3) == "media" else 15
+    if m.group(4):
+        h, minute = h - 1, 45
+    if h > 23 or minute > 59:
+        return None
+    period = m.group(5)
+    if period in ("tarde", "noche") and h < 12:
+        h += 12
+    target = now.replace(hour=h % 24, minute=minute, second=0, microsecond=0)
+    candidates = [target]
+    if not period and h < 12:
+        candidates.append(target.replace(hour=h + 12))
+    best = None
+    for c in candidates:
+        secs = (c - now).total_seconds()
+        if secs <= 0:
+            secs += 86400
+        best = secs if best is None else min(best, secs)
+    return int(best)
 
 
 def percent_in(text):
@@ -136,12 +171,19 @@ def interpret(raw, ctx):
 
     m = re.match(r"^(recuerdame|avisame|recordatorio|temporizador|alarma|pon un temporizador|pon una alarma)\b(.*)$", text)
     if m:
-        secs = seconds_in(text)
+        secs = seconds_in(text) or clock_seconds(text, datetime.datetime.now())
         if not secs:
             return {"say": "¿Dentro de cuánto? Por ejemplo: recuérdame en 10 minutos sacar la pizza."}
-        what = re.sub(r"(en|dentro de|de)?\s*\d+\s*(segundos?|seg|minutos?|min|horas?|h)\b", "", m.group(2)).strip()
+        what = re.sub(r"(en|dentro de|de)?\s*\d+\s*(segundos?|seg|minutos?|min|horas?|h)\b", "", m.group(2))
+        what = re.sub(r"\ba las \d{1,2}( \d{2}| y media| y cuarto| menos cuarto)?( de la (manana|madrugada|tarde|noche))?",
+                      "", what).strip()
         what = re.sub(r"^(que|de|para)\s+", "", what).strip() or "Se acabó el tiempo"
         return {"do": "remind", "seconds": secs, "text": what[:120]}
+
+    if re.search(r"\b(quita|desactiva|sal del|salir del|apaga|termina)\b.*\bmodo privado\b", text):
+        return {"do": "private", "on": False}
+    if re.search(r"\b(modo privado|deja de escuchar(me)?|no me escuches|para de escuchar(me)?)\b", text):
+        return {"do": "private", "on": True}
 
     if re.search(r"\b(cancela|anula|borra|quita)\b.*\b(recordatorios?|temporizador(es)?|alarmas?)\b", text):
         return {"do": "cancel_reminders"}
@@ -163,8 +205,8 @@ def interpret(raw, ctx):
         return {"do": "action", "id": "restart", "confirm": "¿Reinicio el PC?", "say": "Reiniciando en 15 segundos."}
 
     if re.search(r"\b(buenas noches|me voy a (dormir|acostar|la cama)|me acuesto)\b", text):
-        return {"do": "action", "id": "shutdown", "confirm": "Buenas noches. ¿Apago el PC?",
-                "say": "Buenas noches. Apagando el PC en 15 segundos."}
+        return {"do": "goodnight", "shutdown": 15,
+                "say": "Buenas noches. Apago el PC en 15 segundos; si no quieres, dale a cancelar."}
 
     if re.search(r"\b(suspende|suspender|a dormir|duerme|hibernar?)\b", text):
         return {"do": "action", "id": "sleep", "confirm": "¿Suspendo el PC?", "say": "Suspendiendo el PC."}
@@ -174,6 +216,8 @@ def interpret(raw, ctx):
 
     if re.search(r"\b(que horas? es|la hora|dime la hora|hora es)\b", text) or re.match(r"^que horas?$", text):
         return {"do": "time"}
+    if re.search(BRIEFING, text):
+        return {"do": "briefing"}
     if re.search(r"\b(que dia es|que fecha|dia es hoy)\b", text):
         return {"do": "date"}
     if re.search(r"\b(que suena|que cancion|que esta sonando|quien canta)\b", text):
@@ -181,6 +225,14 @@ def interpret(raw, ctx):
     if re.search(r"\b(como va|como esta|estado|temperatura|rendimiento|cpu|ram|grafica|gpu)\b", text) and \
             not re.search(r"\b(abre|lanza)\b", text):
         return {"do": "status"}
+    if re.search(r"\b(candidaturas?|me han contestado de (las ofertas|las empresas)|"
+                 r"alguna respuesta de (trabajo|las empresas))\b", text):
+        return {"do": "applications"}
+    if re.search(r"\b(correos?|e-?mails?|mails?|bandeja|me ha llegado algo al correo)\b", text) and \
+            not re.search(r"\b(abre|abrir|abreme|lanza|manda|envia|redacta)\b", text):
+        return {"do": "mail"}
+    if re.search(r"\b(notificaciones|tengo (algun )?mensajes?|me ha escrito|leeme los mensajes)\b", text):
+        return {"do": "notifications"}
     if re.search(r"\b(recordatorios|que tengo pendiente|alarmas)\b", text):
         return {"do": "reminders"}
 
@@ -248,14 +300,26 @@ def interpret(raw, ctx):
     if m:
         return {"do": "search", "where": "google", "query": m.group(1), "say": "Buscando %s." % m.group(1)}
 
+    if re.search(r"\b(minimiza|minimizar|esconde)\b.*\b(todo|todas|ventanas)\b", text) or \
+            re.search(r"\b(ensename|muestrame|ver) el escritorio\b", text):
+        return {"do": "window", "action": "minimizar_todo"}
+    m = re.match(r"^(cierra|cerrar|minimiza|minimizar|maximiza|maximizar)\s+(?:el |la |los |las )?(.+)$", text)
+    if m and m.group(2) not in ("sesion", "todo"):
+        verb = {"cierr": "cerrar", "cerra": "cerrar", "minim": "minimizar", "maxim": "maximizar"}[m.group(1)[:5]]
+        return {"do": "window", "action": verb, "name": m.group(2)}
+    m = re.match(r"^(?:abre|abreme|entra en|ve a)\s+(?:la (?:web|pagina) de\s+)?(netflix|twitch|mi correo|el correo|"
+                 r"gmail|outlook|whatsapp|prime video|disney plus|instagram|twitter|reddit|chatgpt|"
+                 r"\S+(?: punto | )(?:com|es|net|org|tv))$", text)
+    if m:
+        # norm() dropped the dot of "marca.com"; put it back.
+        return {"do": "web", "site": re.sub(r"(?: punto | )(com|es|net|org|tv)$", r".\1", m.group(1))}
+
     if re.search(r"\b(captura|pantallazo)\b", text):
         return {"do": "action", "id": "gameshot", "say": "Captura hecha."}
     if re.search(r"\b(clip|guarda (lo|los) ultimo)\b", text):
         return {"do": "action", "id": "clip", "say": "Clip guardado."}
     if re.search(r"\b(graba|grabar|grabacion)\b", text):
         return {"do": "action", "id": "record", "say": "Grabación alternada."}
-    if re.search(r"\b(recorte|recortar)\b", text):
-        return {"do": "action", "id": "screenshot", "say": ""}
 
     wants_game = re.match(r"^(juega|jugar|quiero jugar|vamos a jugar|echa|echar)\b", text)
     target = strip_lead(text, ["abre", "abrir", "lanza", "lanzar", "ejecuta", "inicia", "arranca", "juega a",

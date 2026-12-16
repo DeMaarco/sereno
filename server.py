@@ -1,5 +1,6 @@
 import collections
 import ctypes
+import datetime
 import json
 import os
 import re
@@ -10,17 +11,23 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from ctypes import wintypes
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote_plus
 
+import agenda
 import archivos
 import asistente
 import cerebro
+import correo
 import memoria
 import musica
+import notificaciones
 import partida
+import tiempo
+import ventanas
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE, "panel-config.json")
@@ -42,10 +49,14 @@ DEFAULT_ACTIONS = [
     {"id": "explorer", "page": "atajos", "label": "Archivos", "icon": "📁", "type": "keys", "value": "win+e"},
     {"id": "desktop", "page": "atajos", "label": "Escritorio", "icon": "🖥️", "type": "keys", "value": "win+d"},
     {"id": "alttab", "page": "atajos", "label": "Cambiar ventana", "icon": "🔀", "type": "keys", "value": "alt+tab"},
-    {"id": "screenshot", "page": "atajos", "label": "Recorte", "icon": "✂️", "type": "keys", "value": "win+shift+s"},
-    {"id": "copy", "page": "atajos", "label": "Copiar", "icon": "📋", "type": "keys", "value": "ctrl+c"},
-    {"id": "paste", "page": "atajos", "label": "Pegar", "icon": "📌", "type": "keys", "value": "ctrl+v"},
-    {"id": "undo", "page": "atajos", "label": "Deshacer", "icon": "↩️", "type": "keys", "value": "ctrl+z"},
+    {"id": "whatsapp", "page": "atajos", "label": "WhatsApp", "icon": "💬", "type": "open",
+     "value": r"shell:AppsFolder\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"},
+    {"id": "t3code", "page": "atajos", "label": "T3 Code", "icon": "⌨️", "type": "open",
+     "value": os.path.expandvars(r"%APPDATA%\Microsoft\Windows\Start Menu\Programs\T3 Code (Beta).lnk")},
+    {"id": "obs", "page": "atajos", "label": "OBS", "icon": "🎥", "type": "open",
+     "value": r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\OBS Studio.lnk"},
+    {"id": "terminal", "page": "atajos", "label": "Terminal", "icon": "🖥️", "type": "open",
+     "value": r"shell:AppsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"},
     {"id": "taskmgr", "page": "atajos", "label": "Tareas", "icon": "📊", "type": "keys", "value": "ctrl+shift+esc"},
 
     {"id": "steam", "page": "juego", "label": "Steam", "icon": "🎮", "type": "open", "value": "steam://open/main"},
@@ -896,7 +907,8 @@ def count_use(key):
 
 
 class Reminders:
-    def __init__(self):
+    def __init__(self, on_fire=None):
+        self.on_fire = on_fire
         self.lock = threading.Lock()
         self.pending = []
         self.fired = []
@@ -918,6 +930,8 @@ class Reminders:
                 return
             self.pending.remove(item)
             self.fired = [f for f in self.fired if time.time() * 1000 - f["due"] < 600000] + [item]
+        if self.on_fire:
+            self.on_fire(item)
 
     def cancel_all(self):
         with self.lock:
@@ -1147,8 +1161,14 @@ def status_reply():
     return reply
 
 
+def schedule_shutdown(seconds):
+    # Windows refuses a new countdown while another is running, so a new time replaces the old one.
+    subprocess.run(["shutdown", "/a"], capture_output=True, creationflags=CREATE_NO_WINDOW)
+    subprocess.Popen(["shutdown", "/s", "/t", str(min(int(seconds), 315359999))], creationflags=CREATE_NO_WINDOW)
+
+
 def execute(intent):
-    do, say = intent.get("do"), intent.get("say")
+    do, say, extra = intent.get("do"), intent.get("say"), {}
     if do == "action":
         action = find_action(intent["id"])
         if not action:
@@ -1202,7 +1222,11 @@ def execute(intent):
         type_text(intent["text"])
     elif do == "remind":
         REMINDERS.add(intent["seconds"], intent["text"])
-        say = "Vale, te aviso en %s: %s." % (asistente.human_time(intent["seconds"]), intent["text"])
+        if intent["seconds"] >= 3600:
+            say = "Vale, te aviso a las %s: %s." % (time.strftime("%H:%M", time.localtime(time.time() + intent["seconds"])),
+                                                   intent["text"])
+        else:
+            say = "Vale, te aviso en %s: %s." % (asistente.human_time(intent["seconds"]), intent["text"])
     elif do == "cancel_reminders":
         n = REMINDERS.cancel_all()
         say = "Recordatorios borrados." if n else "No tenías recordatorios."
@@ -1214,9 +1238,7 @@ def execute(intent):
             say = " ".join("%s a las %s." % (r["text"], time.strftime("%H:%M", time.localtime(r["due"] / 1000)))
                            for r in pending)
     elif do == "shutdown_in":
-        # Windows refuses a new countdown while another is running, so a new time replaces the old one.
-        subprocess.run(["shutdown", "/a"], capture_output=True, creationflags=CREATE_NO_WINDOW)
-        subprocess.Popen(["shutdown", "/s", "/t", str(min(int(intent["seconds"]), 315359999))], creationflags=CREATE_NO_WINDOW)
+        schedule_shutdown(intent["seconds"])
     elif do == "time":
         say = "Son las %s." % time.strftime("%H:%M")
     elif do == "date":
@@ -1230,12 +1252,38 @@ def execute(intent):
     elif do == "goodnight":
         if (STATS.playing or {}).get("status") == "Playing":
             press_keys("media_play_pause")
-        # Posted rather than sent: a broadcast SendMessage waits on every window and can hang on a frozen one.
-        ctypes.windll.user32.PostMessageW(0xFFFF, 0x0112, 0xF170, 2)
-        say = say or "Buenas noches. He pausado la música y apagado la pantalla."
+        secs = intent.get("shutdown")
+        if secs:
+            # No question first: the countdown itself is the chance to say no, from the panel's cancel button.
+            schedule_shutdown(secs)
+            extra["cancel"] = "cancelshutdown"
+        # With the PC about to go off, keep the screen on so Windows' countdown warning can be seen.
+        if not secs or secs > 60:
+            # Posted rather than sent: a broadcast SendMessage waits on every window and can hang on a frozen one.
+            ctypes.windll.user32.PostMessageW(0xFFFF, 0x0112, 0xF170, 2)
+        say = say or ("Buenas noches. Apago el PC en %s; si no quieres, dale a cancelar." % asistente.human_time(secs)
+                      if secs else "Buenas noches. He pausado la música y apagado la pantalla.")
     elif do == "files":
         say = archivos.run(intent["op"], intent, asistente.best_match)
-    return {"reply": say or "Hecho.", "ok": True}
+    elif do == "web":
+        os.startfile(ventanas.web_url(intent["site"]))
+        say = say or "Abriendo %s." % intent["site"]
+    elif do == "window":
+        say = ventanas.run(intent["action"], intent.get("name"))
+    elif do == "weather":
+        say = tiempo.forecast(intent.get("city") or CONFIG.get("ciudad"), intent.get("day", "hoy"))
+    elif do == "briefing":
+        say = agenda.briefing(CONFIG.get("agenda_dir", agenda.WIDGET), CONFIG.get("daily_log", agenda.DAILY_LOG),
+                              os.path.join(BASE, "data"), mail_note=mail_note())
+    elif do == "notifications":
+        say = notificaciones.spoken_summary(notificaciones.read())
+    elif do in ("mail", "applications"):
+        say = mail_say(do)
+    elif do == "private":
+        VOICE.set_private(intent["on"])
+        say = ("Modo privado: micrófono apagado y no escucho nada. Para volver, toca el candado del panel."
+               if intent["on"] else "Modo privado desactivado. Vuelvo a escucharte.")
+    return dict({"reply": say or "Hecho.", "ok": True}, **extra)
 
 
 def park_intent(intent):
@@ -1282,7 +1330,8 @@ def play_video(query, latest):
     return "Pongo %s en YouTube." % query
 
 
-GAME = {"on": False}
+GAME = partida.GameMode()
+MAIL = correo.Mailbox(os.path.join(BASE, "data"))
 SESSIONS = partida.Sessions(os.path.join(BASE, "data", "partidas.json"))
 
 
@@ -1290,12 +1339,14 @@ def watch_games():
     while True:
         try:
             name = partida.running_game()
-            on = name is not None
-            if on and not GAME["on"] and BRAIN.local_model:
+            change = GAME.update(name is not None)
+            if change == "start" and BRAIN.local_model:
                 freed = BRAIN.free_gpu()
                 VOICE._log("juego abierto (%s): VRAM liberada (%s); cerebro en Claude" % (
                     name or "pantalla completa", ", ".join(freed) or "nada cargado"))
-            GAME["on"] = on
+            elif change == "end":
+                VOICE._log("juego cerrado: vuelvo al modelo local")
+                BRAIN.warm()
             with STATS.lock:
                 stats = dict(STATS.gpu or {}, **STATS.temps)
             change = SESSIONS.update(name or None, stats)
@@ -1306,6 +1357,127 @@ def watch_games():
         except Exception as exc:
             VOICE._log("vigilancia de juegos: %s" % exc)
         time.sleep(10)
+
+
+def watch_notifications():
+    """Says who wrote when a message arrives (WhatsApp, Telegram...). Quiet during a game, in private mode, with the
+    voice off, or with "avisar_notificaciones": false."""
+    seen = time.time()
+    while True:
+        time.sleep(15)
+        try:
+            new = notificaciones.read(since=seen)
+            if new:
+                seen = max(n["at"] for n in new)
+            quiet = GAME.on or CONFIG.get("private") or not CONFIG.get("voice", True) or \
+                not CONFIG.get("avisar_notificaciones", True)
+            line = None if quiet else notificaciones.heads_up(new)
+            if line:
+                VOICE._log("notificación: " + line)
+                VOICE.announce(line)
+        except Exception as exc:
+            VOICE._log("notificaciones: %s" % exc)
+            time.sleep(60)
+
+
+def mail_credentials():
+    return correo.load_credentials(os.path.join(BASE, "data", "correo.json"))
+
+
+def mail_llm():
+    """The local model reading mail; None during a game, which would reload it into the VRAM the game needs."""
+    if GAME.on:
+        return None
+
+    def ask(system, schema, prompt):
+        body = {"model": CONFIG.get("local_model", "qwen3.5:9b"), "stream": False, "think": False, "format": schema,
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 250}}
+        req = urllib.request.Request(BRAIN.ollama + "/api/chat", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.loads(json.loads(r.read())["message"]["content"])
+    return ask
+
+
+def mail_fetcher(creds):
+    return lambda days: correo.fetch(creds[0], creds[1], days, limit=min(300, 25 * days))
+
+
+def mail_refresh():
+    """Fetches now; the important mail not seen before, or None when Gmail is not configured."""
+    creds = mail_credentials()
+    if not creds:
+        return None
+    with MAIL.busy:
+        return MAIL.refresh(mail_fetcher(creds), mail_llm(), creds[0])
+
+
+def mail_ready(wait=8):
+    """Brings the cached mail up to date (waiting at most `wait` seconds) and says what is wrong when it cannot."""
+    creds = mail_credentials()
+    if not creds:
+        return correo.NOT_CONFIGURED
+    MAIL.ensure(mail_fetcher(creds), mail_llm(), creds[0], wait=wait)
+    if MAIL.error:
+        VOICE._log("correo: " + MAIL.error)
+        return correo.ERRORS.get(MAIL.error, correo.ERRORS["imap"])
+    if not MAIL.at:
+        return correo.ERRORS["lento"]
+    return None
+
+
+def mail_say(do):
+    problem = mail_ready()
+    if problem:
+        return problem
+    now = datetime.datetime.now()
+    if do == "applications":
+        return correo.applications_summary(MAIL.apps, now)
+    with MAIL.lock:
+        items = list(MAIL.items)
+    return correo.spoken_summary(items, MAIL.analyses_for(items), now)
+
+
+def mail_note():
+    """One line of mail for the morning briefing; empty when there is nothing to say or Gmail does not answer."""
+    if mail_ready():
+        return ""
+    now = datetime.datetime.now()
+    with MAIL.lock:
+        items = list(MAIL.items)
+    return correo.briefing_line(items, MAIL.analyses_for(items), MAIL.apps, now)
+
+
+def watch_mail():
+    """Refreshes Gmail every 5 minutes and says who wrote when something important arrives (a reply to an
+    application, a recruiter, an appointment, a security alert). During a game it waits and tells at the end; silent
+    in private mode, with the voice off or with "avisar_correo": false. The first cycle only marks what is there."""
+    held, next_fetch = [], 0.0
+    while True:
+        time.sleep(15)
+        try:
+            new = []
+            if time.time() >= next_fetch:
+                next_fetch = time.time() + 300
+                new = mail_refresh() or []
+            if CONFIG.get("private") or not CONFIG.get("voice", True) or not CONFIG.get("avisar_correo", True):
+                held.clear()
+                continue
+            if GAME.on:
+                held += new
+                continue
+            if held:
+                line, held = correo.catch_up(held + new, MAIL.analyses_for(held + new)), []
+            elif new:
+                analyses = MAIL.analyses_for(new)
+                line = " ".join(correo.heads_up(m, analyses[m["id"]]) for m in new[:3])
+            else:
+                continue
+            VOICE._log("correo: " + line)
+            VOICE.announce(line)
+        except Exception as exc:
+            VOICE._log("correo: %s" % exc)
 
 
 def situation():
@@ -1341,7 +1513,23 @@ def ask(text, token=""):
     return execute(intent)
 
 
-CHIMES = {"wake": ((784, 0.0), (1175, 0.07)), "miss": ((587, 0.0), (440, 0.09))}
+CHIMES = {"wake": ((784, 0.0), (1175, 0.07)), "miss": ((587, 0.0), (440, 0.09)),
+          "alarm": ((659, 0.0), (880, 0.12), (1319, 0.24))}
+
+
+def ring_alarm(item):
+    """A timer or alarm also sounds on the PC: the phone that speaks it may be locked or in another room."""
+    import winsound
+
+    def ring():
+        try:
+            path = chime_file("alarm")
+            for _ in range(4):
+                winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_NODEFAULT)
+                time.sleep(0.35)
+        except (OSError, RuntimeError) as exc:
+            VOICE._log("alarma: %s" % exc)
+    threading.Thread(target=ring, daemon=True).start()
 
 
 def chime_file(kind):
@@ -1381,7 +1569,11 @@ class Voice:
         self.speaker = None
         self.thinking = False
         self.conv_until = 0.0
+        self.speak_until = 0.0
+        self.stt_secs = 0.0
+        self.hush = 0  # bumped when the wake word cuts a reply short; the phone stops talking when it changes
         self.clips = collections.OrderedDict()
+        self.pc_turn = 0
 
     def conversing(self):
         return time.time() < self.conv_until
@@ -1401,16 +1593,20 @@ class Voice:
             os.path.join(BASE, "models", "vosk-model-small-es-0.42"), self._wake, self._command, self._idle,
             wake_word=CONFIG.get("wake_word", "jarvis"),
             # The microphone also opens for a conversation started from the phone when the wake word is off.
-            enabled=lambda: CONFIG.get("voice", True) or self.conversing(),
+            # Private mode wins over everything: the microphone device is closed, not just ignored.
+            enabled=lambda: not CONFIG.get("private") and (CONFIG.get("voice", True) or self.conversing()),
             wake_enabled=lambda: CONFIG.get("voice", True),
             mic=lambda: CONFIG.get("mic"),
             debug_wav=os.path.join(BASE, "data", "ultima-orden.wav"),
-            transcribe=lambda pcm: self.whisper(pcm, self._prompt()))
+            transcribe=self._transcribe, before_wake=asistente.BEFORE_WAKE,
+            on_reject=lambda text: self._log("falsa activación, Whisper no oyó Jarvis: %s" % text))
         self.speaker = jarvis.Speaker(os.path.join(BASE, "models", "kokoro"), CONFIG.get("tts_voice", "em_alex"))
 
     def talk(self, on):
         if not self.listener:
             raise RuntimeError("la escucha por voz no está disponible")
+        if on and CONFIG.get("private"):
+            raise RuntimeError("estás en modo privado; quítalo con el candado")
         with self.lock:
             if on:
                 self.conv_until = time.time() + 30
@@ -1420,6 +1616,31 @@ class Voice:
                 self.conv_until = 0.0
                 self.listening = False
                 self.listener.cancel()
+
+    def _transcribe(self, pcm):
+        started = time.time()
+        try:
+            return self.whisper(pcm, self._prompt())
+        finally:
+            self.stt_secs = time.time() - started
+
+    def set_private(self, on):
+        """Private mode: Jarvis closes the microphone and the Windows mic is muted too, so nothing hears the room.
+        Only the panel can end it, since Jarvis can no longer hear."""
+        with CONFIG_LOCK:
+            if bool(CONFIG.get("private")) == on:
+                return
+            if on:
+                CONFIG["private_mic_was_muted"] = bool(STATS.audio.get("mic_muted"))
+            CONFIG["private"] = on
+            save_config(CONFIG)
+        with self.lock:
+            self.conv_until, self.listening = 0.0, False
+        if self.listener:
+            self.listener.cancel()
+        set_mute(CAPTURE, on or CONFIG.get("private_mic_was_muted", False))
+        STATS.refresh_audio()
+        self._log("modo privado %s" % ("activado" if on else "desactivado"))
 
     def clip(self, reply):
         """Speaks the reply with the PC's neural voice: {"audio": id, "dur": seconds}, or {} to let the phone use its own."""
@@ -1437,6 +1658,27 @@ class Voice:
                 self.clips.popitem(last=False)
             return {"audio": self.seq, "dur": round(made[1], 1)}
 
+    def say(self, text):
+        """Voice for a reply to the microphone. With pc_voice (default) the PC plays it on its own output (the
+        headset) and the event carries no clip, so phone and tablet stay quiet; otherwise the phone fetches the clip."""
+        voice = self.clip(text)
+        if not voice or not CONFIG.get("pc_voice", True):
+            return voice
+        import winsound
+        # PlaySound can't play from memory asynchronously, and the file still playing can't be rewritten: alternate.
+        with self.lock:
+            self.pc_turn ^= 1
+            path = os.path.join(BASE, "data", "voz-pc-%d.wav" % self.pc_turn)
+            wav = self.clips[voice["audio"]]
+        try:
+            with open(path, "wb") as f:
+                f.write(wav)
+            winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        except (OSError, RuntimeError) as exc:
+            self._log("voz en el PC: %s" % exc)
+            return voice
+        return {"dur": voice["dur"], "pc": True}
+
     def _beep(self, kind):
         # winsound.Beep is a harsh square wave; a soft pre-rendered chime played async costs nothing.
         import winsound
@@ -1450,7 +1692,18 @@ class Voice:
 
     def _wake(self, followup):
         if not followup:
+            with self.lock:
+                cut = time.time() < self.speak_until
+                if cut:
+                    self.hush += 1
+                    self.speak_until = 0.0
+                    self._log("interrumpido mientras hablaba")
+            if cut and CONFIG.get("pc_voice", True):
+                import winsound
+                winsound.PlaySound(None, 0)
             self._beep("wake")
+        if CONFIG.get("claude", True):
+            BRAIN.warm()
         with self.lock:
             self.listening = True
             self.conv_until = max(self.conv_until, time.time() + 30)
@@ -1484,36 +1737,43 @@ class Voice:
             text = next((t for t in texts if asistente.interpret(t, ctx).get("do")), texts[0])
         with self.lock:
             self.listening, self.thinking = False, True
+        started = time.time()
         try:
             result = ask(text)
         except Exception as exc:
             result = {"reply": "No he podido hacerlo: %s" % exc}
         reply = result.get("reply", "")
         self._log("oído=%s | elegido=%s | respuesta=%s" % (" / ".join(texts), text, reply))
-        voice = self.clip(reply)
+        thought = time.time()
+        voice = self.say(reply)
+        self._log("tiempos: whisper %.1f s, cerebro y acción %.1f s, voz %.1f s" % (
+            self.stt_secs, thought - started, time.time() - thought))
         # The phone polls every second and then fetches the audio; without the PC voice it reads ~14 characters/s.
         speaking = voice.get("dur", len(reply) / 14.0) + 1.5
         with self.lock:
             self.thinking = False
             self.seq += 1
             self.event = dict({"id": self.seq, "heard": text, "reply": reply, "confirm": result.get("confirm"),
-                               "at": time.time()}, **voice)
+                               "cancel": result.get("cancel"), "at": time.time()}, **voice)
+            self.speak_until = time.time() + speaking
             if self.conversing():
                 self.conv_until = time.time() + speaking + 10
                 self.listener.listen_now(speaking, 6, followup=True)
 
     def announce(self, text):
         """Jarvis speaks on his own (game summary): same path as a reply, so the phone plays it."""
-        voice = self.clip(text)
+        voice = self.say(text)
         with self.lock:
             self.seq += 1
             self.event = dict({"id": self.seq, "heard": "", "reply": text, "confirm": None, "at": time.time()},
                               **voice)
+            self.speak_until = time.time() + voice.get("dur", len(text) / 14.0) + 1.5
 
     def snapshot(self):
         with self.lock:
             event = self.event if self.event and time.time() - self.event["at"] < 30 else None
             return {"voice": {"on": CONFIG.get("voice", True), "listening": self.listening, "event": event,
+                              "hush": self.hush, "private": bool(CONFIG.get("private")),
                               "thinking": self.thinking, "conv": self.conversing(),
                               "status": ("%s · whisper %s · voz %s" % (self.listener.status, self.whisper.status,
                                                                        self.speaker.status))
@@ -1542,21 +1802,37 @@ def allowed_ips():
     return ALLOWED["ips"]
 
 
+OWN_IPS = {"ips": set(), "at": 0.0}
+
+
+def own_ips():
+    """This PC's own addresses: a browser here that opens the panel by its LAN address is still this PC.
+    Re-read every minute because the router may hand out a new address."""
+    if time.time() - OWN_IPS["at"] > 60:
+        try:
+            OWN_IPS["ips"] = set(socket.gethostbyname_ex(socket.gethostname())[2])
+        except OSError:
+            pass
+        OWN_IPS["at"] = time.time()
+    return OWN_IPS["ips"]
+
+
 def ip_allowed(ip):
     ips = allowed_ips()
     # Closed by default: an emptied list must not open the panel (shutdown, files, Claude) to the whole network.
-    return ip in ips or ip in ("127.0.0.1", "::1")
+    return ip in ips or ip in ("127.0.0.1", "::1") or ip in own_ips()
 MEDIA = None
 STATS = None
-REMINDERS = Reminders()
+REMINDERS = Reminders(on_fire=ring_alarm)
 VOICE = Voice()
 BRAIN = cerebro.Brain(CONFIG.get("claude_model", "claude-haiku-5-5"), lambda intent: execute(intent)["reply"],
                       park_intent, confirm_pending, VOICE._log,
                       os.path.join(BASE, "data", "claude-cwd"),
                       memory=memoria.Memory(os.path.join(BASE, "data", "memoria.db")),
-                      local_model=CONFIG.get("local_model", "qwen3.5:9b"), use_local=lambda: not GAME["on"])
+                      local_model=CONFIG.get("local_model", "qwen3.5:9b"), use_local=lambda: not GAME.on)
 SPOTIFY = musica.Spotify(os.path.join(BASE, "data", "spotify.json"),
-                         "http://127.0.0.1:%d/spotify/callback" % CONFIG.get("port", 8800))
+                         "http://127.0.0.1:%d/spotify/callback" % CONFIG.get("port", 8800),
+                         prefer_pc=lambda: CONFIG.get("spotify_pc", True), can_open=lambda: not GAME.on)
 FAILED = {"count": 0, "until": 0.0}
 MIME = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8",
         ".css": "text/css; charset=utf-8", ".png": "image/png", ".json": "application/json"}
@@ -1797,6 +2073,9 @@ class Handler(BaseHTTPRequestHandler):
                 CONFIG["voice"] = self._form().get("on") == "1"
                 save_config(CONFIG)
             return self._send(200, VOICE.snapshot())
+        if path == "/api/private":
+            VOICE.set_private(self._form().get("on") == "1")
+            return self._send(200, VOICE.snapshot())
         return self._send(404, {"error": "no encontrado"})
 
 
@@ -1829,6 +2108,8 @@ def main():
     STATS = Stats()
     VOICE.start()
     threading.Thread(target=watch_games, daemon=True).start()
+    threading.Thread(target=watch_notifications, daemon=True).start()
+    threading.Thread(target=watch_mail, daemon=True).start()
     port = int(CONFIG["port"])
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     print("Panel de escritorio en marcha")

@@ -84,12 +84,99 @@ class BrainToolsTest(unittest.TestCase):
         brain._run_tool("recordar", {"texto": "Su perro se llama Toby"}, {}, {})
         self.assertEqual(saved, ["Su perro se llama Toby"])
 
-    def test_goodnight_shuts_down_only_after_confirmation(self):
-        intents = cerebro.to_intent("buenas_noches", {"segundos": None}, {})
-        self.assertEqual(intents[0]["do"], "goodnight")
-        self.assertGreaterEqual(intents[1]["seconds"], 15)
-        rule = asistente.interpret("buenas noches", {})
-        self.assertIn("confirm", rule)
+    def test_goodnight_shuts_down_in_15_s_without_asking_and_offers_cancel(self):
+        self.assertEqual(cerebro.to_intent("buenas_noches", {"segundos": None}, {}),
+                         {"do": "goodnight", "say": "", "shutdown": 15})
+        self.assertEqual(cerebro.to_intent("buenas_noches", {"segundos": 3600}, {})["shutdown"], 3600)
+        rule = asistente.interpret("buenas noches jarvis", {})
+        self.assertEqual((rule["do"], rule["shutdown"]), ("goodnight", 15))
+        self.assertNotIn("confirm", rule)
+
+        ran, parked = [], []
+        brain = cerebro.Brain("m", lambda i: ran.append(i) or "", lambda i: parked.append(i), lambda: "",
+                              lambda *_: None, ".")
+        pending = {}
+        brain._run_tool("buenas_noches", {"segundos": None}, {}, pending)
+        self.assertEqual(ran[0]["do"], "goodnight")
+        self.assertEqual(pending, {"cancel": "cancelshutdown"})
+
+    def test_a_no_never_confirms_what_is_pending(self):
+        confirmed = []
+        brain = cerebro.Brain("m", lambda i: "", lambda i: None, lambda: confirmed.append(1) or "Apagando.",
+                              lambda *_: None, ".")
+        for order in ("no apagues el ordenador todavía", "no", "espera", "cancela eso"):
+            brain.order = order
+            brain._run_tool("confirmar_pendiente", {}, {}, {})
+        self.assertEqual(confirmed, [])
+        for order in ("sí", "vale, hazlo", "sí, no te preocupes", "dale"):
+            brain.order = order
+            brain._run_tool("confirmar_pendiente", {}, {}, {})
+        self.assertEqual(len(confirmed), 4)
+
+    def test_a_no_to_shutting_down_cancels_the_shutdown(self):
+        # The local model answers "no apagues" with confirmar_pendiente and says it cancelled; blocking it alone
+        # left the goodnight shutdown running.
+        ran = []
+        brain = cerebro.Brain("m", lambda i: ran.append(i) or "", lambda i: None, lambda: "Apagando.",
+                              lambda *_: None, ".")
+        for order in ("no apagues el ordenador todavía", "que no se apague", "no, espera, no lo apagues"):
+            ran.clear()
+            brain.order = order
+            brain._run_tool("confirmar_pendiente", {}, {}, {})
+            self.assertEqual(ran, [{"do": "action", "id": "cancelshutdown"}], order)
+        for order in ("no", "espera", "cancela eso"):
+            ran.clear()
+            brain.order = order
+            brain._run_tool("confirmar_pendiente", {}, {}, {})
+            self.assertEqual(ran, [], order)
+
+    def test_a_new_volume_wins_over_silenciar_false(self):
+        self.assertEqual(cerebro.to_intent("volumen_general", {"nivel": 35, "silenciar": False}, {}),
+                         {"do": "volume", "level": 35})
+        self.assertEqual(cerebro.to_intent("volumen_general", {"cambio": -10, "silenciar": False}, {}),
+                         {"do": "volume", "delta": -10})
+        self.assertEqual(cerebro.to_intent("volumen_general", {"silenciar": False}, {}), {"do": "mute", "on": False})
+        self.assertEqual(cerebro.to_intent("volumen_general", {"silenciar": True, "nivel": 20}, {}),
+                         {"do": "mute", "on": True})
+        ctx = {"apps": [{"app": "spotify.exe", "name": "Spotify"}]}
+        self.assertEqual(cerebro.to_intent("volumen_app", {"app": "Spotify", "cambio": -15, "silenciar": False}, ctx),
+                         {"do": "app", "app": "spotify.exe", "delta": -15})
+
+
+class LocalSchemaTest(unittest.TestCase):
+    def test_each_tool_gets_only_its_own_fields(self):
+        ctx = {"devices": [{"id": "x", "label": "HyperX"}], "apps": [{"app": "discord.exe", "name": "Discord"}],
+               "games": [{"appid": "1", "name": "Rocket League"}], "actions": [{"id": "lock", "label": "Bloquear"}]}
+        variants = {v["properties"]["herramienta"]["enum"][0]: v
+                    for v in cerebro.build_schema_local(ctx)["properties"]["acciones"]["items"]["anyOf"]}
+        tools = cerebro.build_schema(ctx)["properties"]["acciones"]["items"]["properties"]["herramienta"]["enum"]
+        self.assertEqual(set(variants), set(tools) | {"consultar_internet"})
+        self.assertEqual(list(variants["recordatorio"]["properties"]), ["herramienta", "segundos", "hora", "texto"])
+        self.assertEqual(variants["ventana"]["properties"]["accion"]["anyOf"][0]["enum"], cerebro.WINDOW_ACTIONS)
+        self.assertEqual(variants["estado_pc"]["required"], ["herramienta"])
+        self.assertEqual(set(cerebro.TOOL_FIELDS) - set(tools), set())
+
+    def test_argument_less_actions_on_small_talk_are_dropped(self):
+        noise = [{"herramienta": "salida_audio", "dispositivo": None},
+                 {"herramienta": "volumen_general", "nivel": None, "cambio": None, "silenciar": None}]
+        self.assertEqual(cerebro.drop_empty(noise), [])
+        kept = [{"herramienta": "volumen_general", "nivel": None, "cambio": -10, "silenciar": None},
+                {"herramienta": "microfono", "silenciar": None}, {"herramienta": "buenas_noches", "segundos": None},
+                {"herramienta": "tiempo", "consulta": None, "que": None}, {"herramienta": "estado_pc"}]
+        self.assertEqual(cerebro.drop_empty(kept), kept)
+
+    def test_local_model_writes_only_used_fields_and_gets_the_rest_as_null(self):
+        import io
+        import json
+        from unittest import mock
+        schema = cerebro.build_schema_local({})
+        reply = {"message": {"content": json.dumps({"acciones": [{"herramienta": "volumen_general", "cambio": -10}],
+                                                    "respuesta": "Bajo."})}}
+        brain = cerebro.Brain("m", lambda i: "", lambda i: None, lambda: "", lambda *_: None, ".", local_model="q")
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(reply).encode())):
+            action = brain._call_local("s", schema, "p")["structured_output"]["acciones"][0]
+        self.assertEqual((action["cambio"], action["nivel"], action["silenciar"]), (-10, None, None))
+        self.assertEqual(cerebro.to_intent(action["herramienta"], action, {}), {"do": "volume", "delta": -10})
 
 
 class RoutingTest(unittest.TestCase):
@@ -118,6 +205,12 @@ class RoutingTest(unittest.TestCase):
         b = self.brain(lambda *a: called.append(1), gpu_free=False)
         self.assertEqual(b._think({}, "hola")[1], "claude")
         self.assertEqual(called, [])
+
+    def test_warm_up_only_when_the_gpu_is_free(self):
+        self.assertFalse(self.brain(None, gpu_free=False).warm())
+        b = self.brain(None)
+        b.ollama = "http://127.0.0.1:9"  # closed port: the load fails quietly in its thread
+        self.assertTrue(b.warm())
 
     def test_spoken_data_replaces_model_guess(self):
         b = self.brain(None)

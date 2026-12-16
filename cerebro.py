@@ -4,6 +4,7 @@ Runs through the Claude Code CLI (`claude -p`) so it uses the user's Claude subs
 returns a structured list of actions plus the spoken reply; the panel's own functions do the work. Any failure (not
 signed in, no internet, timeout) returns None so the caller falls back to the rule-based parser in asistente.py.
 """
+import datetime
 import json
 import os
 import re
@@ -13,29 +14,36 @@ import threading
 import time
 import urllib.request
 
+import asistente
+
 SYSTEM = """Eres Jarvis, el asistente de voz del PC de tu usuario (Windows, juega a videojuegos). Hablas español de España y le tratas de tú.
 
 Tu respuesta se lee en voz alta, así que en "respuesta" escribe texto natural para decir, sin markdown, listas, emojis, enlaces, direcciones web ni lista de fuentes. Para órdenes y preguntas sencillas, una o dos frases. Si te pide un resumen, una explicación o una opinión, extiéndete lo que haga falta (hasta unas ocho frases), como en una conversación normal.
 
-Eres un asistente completo, no solo un mando del PC: contesta cualquier pregunta como lo haría Claude. Para cualquier cosa actual o que pueda haber cambiado (el tiempo, noticias, resultados, precios, estrenos, horarios) busca en internet con la búsqueda web antes de contestar y no te lo inventes. Para el tiempo usa la ciudad del contexto del PC; si no la hay, pregunta de qué ciudad.
+Eres un asistente completo, no solo un mando del PC: contesta cualquier pregunta como lo haría Claude. Para cualquier cosa actual o que pueda haber cambiado (noticias, resultados, precios, estrenos, horarios) busca en internet con la búsqueda web antes de contestar y no te lo inventes. Para el tiempo usa siempre la herramienta tiempo, nunca la búsqueda web.
 
 El texto te llega de un reconocedor de voz y puede traer palabras mal transcritas: deduce lo que quiso decir por el contexto (por ejemplo "qué horas" es "qué hora es"). Si de verdad no se entiende, pregunta en pocas palabras y no hagas ninguna acción.
 
 Para actuar sobre el PC pon las acciones en "acciones" (pueden ser varias, se ejecutan en orden). En cada acción rellena solo los campos que usa esa herramienta y deja el resto a null. No digas que has hecho algo si no lo pones en "acciones". Para preguntas que no tienen que ver con el PC contesta sin acciones. La hora y la fecha están en el contexto del PC.
 
 Herramientas:
-- volumen_general: volumen del PC. Usa uno solo de: nivel (0-100), cambio (+/- puntos; 10 si dice "sube" o "baja" sin cantidad), silenciar (true/false).
+- volumen_general: volumen del PC. Usa uno solo de: nivel (0-100), cambio (puntos, negativo para bajar: 10 si dice "sube" y -10 si dice "baja" sin cantidad), silenciar (true/false).
 - musica: accion = reproducir | pausar | siguiente | anterior. Solo controla lo que ya está puesto.
-- poner_musica: pone ya una canción, artista, disco o lista concretos ("ponme X", "quiero escuchar Y"). consulta = canción y artista tal cual los diga, corrigiendo nombres mal transcritos si los reconoces; que = cancion | artista ("algo de X", "pon a X") | album | lista ("mi lista de X" = lista y consulta = solo su nombre, X). Si no dice qué poner ("pon música", "dale a la música") usa musica con reproducir. Deja "respuesta" vacía: el panel dice lo que suena.
+- poner_musica: pone ya una canción, artista, disco o lista concretos ("ponme X", "quiero escuchar Y"). consulta = canción y artista tal cual los diga, corrigiendo nombres mal transcritos si los reconoces; que = cancion solo si nombra el título de una canción | artista si solo nombra a un artista o grupo ("algo de Estopa", "pon a Estopa", "ponme Bad Bunny") | album | lista ("mi lista de X" = lista y consulta = solo su nombre, X). Si no dice qué poner ("pon música", "dale a la música") usa musica con reproducir. Deja "respuesta" vacía: el panel dice lo que suena.
 - poner_video: pone un vídeo de YouTube. consulta = lo que quiere ver, o solo el nombre del canal o youtuber si pide su último vídeo (sin "último vídeo de"); que = video | ultimo_video. Deja "respuesta" vacía.
-- microfono: silenciar = true, false o null para alternar.
-- recordatorio: segundos (dentro de cuánto) y texto (qué recordarle, corto).
+- tiempo: el tiempo que hace o hará. consulta = solo el nombre de la ciudad que diga ("Granada"), o la suya si la sabes (contexto del PC o lo que sabes del usuario), o null; que = hoy | manana. Deja "respuesta" vacía: el panel lo dice.
+- buenos_dias: resumen del día (agenda de hoy por horas, mínimos que dejó sin hacer ayer y por dónde empezar) cuando diga "buenos días", "¿qué tengo hoy?", "¿qué me toca?", "mi agenda"... Deja "respuesta" vacía: el panel lo dice.
+- notificaciones: lee las notificaciones del PC (WhatsApp, Telegram, Discord...) cuando pregunte si tiene mensajes o notificaciones. Deja "respuesta" vacía: el panel las lee.
+- correo: que = resumen (qué correo importante tiene en Gmail) o candidaturas (cómo van sus candidaturas de trabajo). Úsalo también si pregunta si le ha contestado o escrito una empresa o un reclutador: esas respuestas llegan por correo, no por notificaciones. Deja "respuesta" vacía: el panel lo lee.
+- microfono: silenciar = true, false o null para alternar. Es lo que usas para "silencia/apaga/quita el micro".
+- modo_privado: solo si dice "modo privado" o que dejes de escucharle; silenciar = true para activarlo (apaga el micrófono y dejas de oír hasta que lo quite desde el panel), false para quitarlo.
+- recordatorio: también para temporizadores y alarmas. Usa segundos (dentro de cuánto) o hora ("HH:MM" en 24 h si dice una hora concreta: "a las 7 y media" = "07:30", "a las 8 de la tarde" = "20:00"; si no dice mañana o tarde deja la hora tal cual y el panel elige la próxima), y texto (qué recordarle, corto; "Alarma" o "Se acabó el tiempo" si no dice nada).
 - cancelar_recordatorios: borra todos los recordatorios.
 - escribir_texto: texto que se teclea en la ventana activa.
 - buscar: donde = google | youtube, consulta.
 - estado_pc: uso de CPU, memoria, gráfica y temperaturas. El panel lee los datos en voz alta después de tu respuesta, así que deja "respuesta" vacía o pon solo una entradilla muy corta.
 - apagar_en: segundos; programa el apagado.
-- confirmar_pendiente: ejecuta la orden que estaba pendiente cuando el usuario dice que sí.
+- confirmar_pendiente: ejecuta la orden que estaba pendiente cuando el usuario dice que sí. Nunca si dice que no, que no lo hagas o que esperes: entonces contesta sin acciones.
 - crear_carpeta: ruta.
 - crear_archivo: ruta (sin extensión se guarda como .txt) y texto = el contenido que tú redactes (una lista, una nota...).
 - abrir_ruta: ruta de una carpeta o archivo, se abre en el PC.
@@ -43,10 +51,12 @@ Herramientas:
 - mover: ruta (origen) y destino (carpeta o nuevo nombre); sirve también para renombrar.
 - papelera: ruta; manda a la papelera (queda pendiente de confirmar).
 - buscar_archivo: nombre (o parte) de un archivo o carpeta; el panel lee dónde está.
-- abrir_programa: nombre de un programa instalado (Photoshop, OBS, Word, la calculadora...).
+- abrir_programa: nombre de un programa instalado (Photoshop, OBS, Word, la calculadora...). Para juegos usa lanzar_juego.
+- abrir_web: abre una web en el navegador. consulta = su dirección si la sabes ("netflix.com", "mail.google.com" para "mi correo" si no sabes cuál usa) o el nombre del sitio. Úsalo para webs y servicios online (Netflix, Twitch, el correo, una tienda...) salvo que diga que es un programa.
+- ventana: accion = minimizar_todo (también "enséñame el escritorio") | restaurar_todo | cerrar | minimizar | maximizar | enfocar ("ponme Discord delante"), nombre = el programa (Chrome, Discord, Spotify...; null con minimizar_todo y restaurar_todo). Cerrar es como pulsar la X: el programa puede pedir guardar.
 - recordar: texto = el dato en una frase corta en tercera persona ("Su ciudad es Valencia", "Prefiere la música baja por la noche"), tipo = identidad | preferencia | hecho | proyecto | procedimiento. Úsalo solo cuando te pida que recuerdes algo o te cuente un dato nuevo sobre él que siga siendo verdad mañana; nunca para contestar una pregunta ni para repetir algo que ya sabes. Si contradice algo de "Lo que sabes del usuario", primero usa olvidar con el dato viejo.
 - olvidar: texto = lo que hay que olvidar, con sus palabras clave.
-- buenas_noches: rutina para irse a dormir (cuando diga "buenas noches", "me voy a dormir"...): pausa lo que suene, apaga la pantalla y deja pendiente apagar el PC ya (deja "segundos" a null) o dentro del tiempo que diga. Despídete en una frase y pregúntale si apagas el PC. Si luego quiere cancelar el apagado, usa el botón del panel de cancelar apagado.
+- buenas_noches: rutina para irse a dormir (cuando diga "buenas noches", "me voy a dormir"...): pausa lo que suene y apaga el PC sin preguntar en 15 segundos (deja "segundos" a null) o dentro del tiempo que diga. Despídete en una frase y dile que si no quiere apagar le dé a cancelar en el panel. Si luego dice que no apagues o que canceles el apagado, usa boton_panel con id cancelshutdown.
 %s
 Rutas: empiezan siempre por una de estas carpetas del usuario y usan "/": Escritorio, Documentos, Descargas, Imágenes, Música, Vídeos. Por ejemplo "Escritorio/Proyectos/Notas". No puedes tocar nada fuera de ellas; si te lo piden, dilo. Para listar_carpeta y buscar_archivo deja "respuesta" vacía: el panel dice el resultado.
 Apagar, reiniciar, suspender o programar un apagado nunca se ejecutan directamente: quedan pendientes y el usuario los confirma. Dile que lo confirme diciendo "sí" o con el botón del panel."""
@@ -56,10 +66,12 @@ FILE_TOOLS = ["crear_carpeta", "crear_archivo", "abrir_ruta", "listar_carpeta", 
               "abrir_programa"]
 FIXED_TOOLS = ["volumen_general", "musica", "poner_musica", "poner_video", "microfono", "recordatorio", "cancelar_recordatorios", "escribir_texto",
                "buscar", "estado_pc", "apagar_en", "confirmar_pendiente", "buenas_noches", "recordar",
-               "olvidar"] + FILE_TOOLS
+               "olvidar", "abrir_web", "ventana", "modo_privado", "notificaciones", "correo", "tiempo", "buenos_dias"] + FILE_TOOLS
+WINDOW_ACTIONS = ["minimizar_todo", "restaurar_todo", "cerrar", "minimizar", "maximizar", "enfocar"]
 MEMORY_KINDS = ["identidad", "preferencia", "hecho", "proyecto", "procedimiento"]
 # Tools whose output carries information the user asked for, so it is spoken even when Claude wrote a reply.
-SPOKEN_TOOLS = {"estado_pc", "listar_carpeta", "buscar_archivo", "poner_musica", "poner_video"}
+SPOKEN_TOOLS = {"estado_pc", "listar_carpeta", "buscar_archivo", "poner_musica", "poner_video", "notificaciones",
+                "correo", "tiempo", "buenos_dias"}
 
 
 def _null_or(schema):
@@ -88,8 +100,9 @@ def build_schema(ctx):
         "nivel": _null_or({"type": "integer"}),
         "cambio": _null_or({"type": "integer"}),
         "silenciar": _null_or({"type": "boolean"}),
-        "accion": _null_or({"type": "string", "enum": ["reproducir", "pausar", "siguiente", "anterior"]}),
+        "accion": _null_or({"type": "string", "enum": ["reproducir", "pausar", "siguiente", "anterior"] + WINDOW_ACTIONS}),
         "segundos": _null_or({"type": "integer"}),
+        "hora": _null_or({"type": "string"}),
         "texto": _null_or({"type": "string"}),
         "donde": _null_or({"type": "string", "enum": ["google", "youtube"]}),
         "consulta": _null_or({"type": "string"}),
@@ -97,7 +110,9 @@ def build_schema(ctx):
         "destino": _null_or({"type": "string"}),
         "nombre": _null_or({"type": "string"}),
         "tipo": _null_or({"type": "string", "enum": MEMORY_KINDS}),
-        "que": _null_or({"type": "string", "enum": ["cancion", "artista", "album", "lista", "video", "ultimo_video"]}),
+        "que": _null_or({"type": "string", "enum": ["cancion", "artista", "album", "lista", "video", "ultimo_video",
+                                                    "hoy", "manana",
+                                                    "resumen", "candidaturas"]}),
     }
     for field, values in choices.items():
         if values:
@@ -108,15 +123,64 @@ def build_schema(ctx):
             "required": ["acciones", "respuesta"], "additionalProperties": False}
 
 
-LOCAL_EXTRA = ("- consultar_internet: no tienes internet. Si la pregunta necesita información actual (el tiempo, "
-               "noticias, resultados, precios, horarios, estrenos) usa solo esta herramienta y deja \"respuesta\" "
-               "vacía; otro asistente con internet contestará.")
+LOCAL_EXTRA = ("- consultar_internet: no tienes internet. Si la pregunta necesita información actual (noticias, "
+               "resultados, precios, horarios, estrenos; el tiempo no, para eso está tiempo) usa solo esta herramienta "
+               "y deja \"respuesta\" vacía; otro asistente con internet contestará.")
+
+
+# Fields each tool reads, with the enum values that make sense for it. The local model gets one schema per tool:
+# writing all ~19 fields as null was most of its output (130+ tokens, ~2.5 s, for "sube el volumen"), and with every
+# field optional it wandered into wrong ones ("que": "album" on a reminder) and could not go back for the right one.
+TOOL_FIELDS = {
+    "volumen_general": ["nivel", "cambio", "silenciar"], "musica": [("accion", ["reproducir", "pausar", "siguiente",
+                                                                                "anterior"])],
+    "poner_musica": ["consulta", ("que", ["cancion", "artista", "album", "lista"])],
+    "poner_video": ["consulta", ("que", ["video", "ultimo_video"])], "tiempo": ["consulta", ("que", ["hoy", "manana"])],
+    "correo": [("que", ["resumen", "candidaturas"])],
+    "microfono": ["silenciar"], "modo_privado": ["silenciar"], "recordatorio": ["segundos", "hora", "texto"],
+    "escribir_texto": ["texto"], "buscar": ["donde", "consulta"], "apagar_en": ["segundos"],
+    "buenas_noches": ["segundos"], "recordar": ["texto", "tipo"], "olvidar": ["texto"], "abrir_web": ["consulta"],
+    "ventana": [("accion", WINDOW_ACTIONS), "nombre"], "crear_carpeta": ["ruta"], "crear_archivo": ["ruta", "texto"],
+    "abrir_ruta": ["ruta"], "listar_carpeta": ["ruta"], "mover": ["ruta", "destino"], "papelera": ["ruta"],
+    "buscar_archivo": ["nombre"], "abrir_programa": ["nombre"], "salida_audio": ["dispositivo"],
+    "volumen_app": ["app", "nivel", "cambio", "silenciar"], "lanzar_juego": ["juego"], "boton_panel": ["id"],
+}
 
 
 def build_schema_local(ctx):
     schema = build_schema(ctx)
-    schema["properties"]["acciones"]["items"]["properties"]["herramienta"]["enum"].append("consultar_internet")
+    action = schema["properties"]["acciones"]["items"]
+    props = action["properties"]
+    variants = []
+    for tool in props["herramienta"]["enum"] + ["consultar_internet"]:
+        fields = {"herramienta": {"type": "string", "enum": [tool]}}
+        for field in TOOL_FIELDS.get(tool, []):
+            field, values = field if isinstance(field, tuple) else (field, None)
+            fields[field] = _null_or({"type": "string", "enum": values}) if values else props[field]
+        variants.append({"type": "object", "properties": fields, "required": list(fields),
+                         "additionalProperties": False})
+    schema["properties"]["acciones"]["items"] = {"anyOf": variants}
     return schema
+
+
+# Tools where leaving every field null still means something (toggle the mic, shut down in 15 s, the user's city).
+EMPTY_OK = {"microfono", "modo_privado", "buenas_noches", "tiempo", "correo"}
+
+
+def drop_empty(actions):
+    """The local model sometimes tacks argument-less actions onto small talk ("hola" -> volumen_general with every
+    field null, which would raise the volume by 10). An action whose tool needs data and got none is noise."""
+    kept = []
+    for a in actions:
+        names = [f[0] if isinstance(f, tuple) else f for f in TOOL_FIELDS.get(a.get("herramienta"), [])]
+        if not names or a.get("herramienta") in EMPTY_OK or any(a.get(f) is not None for f in names):
+            kept.append(a)
+    return kept
+
+
+def local_fields(schema):
+    """Every field any tool of this schema can carry; the rest of the code expects them all, null if unused."""
+    return {f for v in schema["properties"]["acciones"]["items"]["anyOf"] for f in v["properties"]}
 
 
 def build_system(ctx, local=False):
@@ -125,9 +189,11 @@ def build_system(ctx, local=False):
     if choices["dispositivo"]:
         extra.append("- salida_audio: dispositivo = por dónde sale el sonido.")
     if choices["app"]:
-        extra.append("- volumen_app: app y uno solo de nivel, cambio (15 si no dice cantidad) o silenciar.")
+        extra.append("- volumen_app: app y uno solo de nivel, cambio (negativo para bajar: 15 o -15 si no dice "
+                     "cantidad) o silenciar.")
     if choices["juego"]:
-        extra.append("- lanzar_juego: juego = abre un juego instalado (Steam o Epic).")
+        extra.append("- lanzar_juego: juego = abre un juego instalado (Steam o Epic), aunque diga solo parte del "
+                     "nombre (\"el Rocket\" = Rocket League).")
     if choices["id"]:
         listing = "; ".join("%s = %s" % (a["id"], a["label"]) for a in ctx["actions"])
         extra.append("- boton_panel: id = pulsa un botón del panel (abrir apps, atajos, capturas, bloquear, apagar...). "
@@ -138,7 +204,9 @@ def build_system(ctx, local=False):
 def to_intent(name, args, ctx):
     """Maps a tool call to the same intent dicts the rule-based assistant produces, so execute() handles both."""
     if name == "volumen_general":
-        if args.get("silenciar") is not None:
+        # Small models fill silenciar=false next to a new level; that must not turn "baja el volumen" into "unmute".
+        if args.get("silenciar") or (args.get("silenciar") is False and args.get("nivel") is None
+                                     and args.get("cambio") is None):
             return {"do": "mute", "on": args["silenciar"]}
         if args.get("nivel") is not None:
             return {"do": "volume", "level": max(0, min(100, args["nivel"]))}
@@ -155,7 +223,30 @@ def to_intent(name, args, ctx):
     if name == "microfono":
         return {"do": "mic", "toggle": True} if args.get("silenciar") is None else {"do": "mic", "on": args["silenciar"]}
     if name == "recordatorio":
-        return {"do": "remind", "seconds": max(1, args["segundos"]), "text": args["texto"][:120]}
+        text = (args.get("texto") or "Se acabó el tiempo")[:120]
+        hora = re.match(r"^\s*(\d{1,2})[:.h ]?(\d{2})?\s*$", args.get("hora") or "")
+        if hora:
+            secs = asistente.clock_seconds("a las %s %s" % (hora.group(1), hora.group(2) or "00"),
+                                           datetime.datetime.now())
+            if secs:
+                return {"do": "remind", "seconds": secs, "text": text}
+        if not args.get("segundos"):
+            raise ValueError("recordatorio sin tiempo")
+        return {"do": "remind", "seconds": max(1, args["segundos"]), "text": text}
+    if name == "abrir_web":
+        return {"do": "web", "site": args["consulta"]}
+    if name == "tiempo":
+        return {"do": "weather", "city": args.get("consulta"), "day": "manana" if args.get("que") == "manana" else "hoy"}
+    if name == "notificaciones":
+        return {"do": "notifications"}
+    if name == "correo":
+        return {"do": "applications" if args.get("que") == "candidaturas" else "mail"}
+    if name == "buenos_dias":
+        return {"do": "briefing"}
+    if name == "modo_privado":
+        return {"do": "private", "on": args.get("silenciar") is not False}
+    if name == "ventana":
+        return {"do": "window", "action": args["accion"], "name": args.get("nombre")}
     if name == "cancelar_recordatorios":
         return {"do": "cancel_reminders"}
     if name == "escribir_texto":
@@ -171,7 +262,8 @@ def to_intent(name, args, ctx):
         return {"do": "device", "id": dev["id"]}
     if name == "volumen_app":
         app = next(a for a in ctx["apps"] if a["name"] == args["app"])
-        if args.get("silenciar") is not None:
+        if args.get("silenciar") or (args.get("silenciar") is False and args.get("nivel") is None
+                                     and args.get("cambio") is None):
             return {"do": "app", "app": app["app"], "mute": args["silenciar"]}
         if args.get("nivel") is not None:
             return {"do": "app", "app": app["app"], "level": max(0, min(100, args["nivel"]))}
@@ -180,7 +272,7 @@ def to_intent(name, args, ctx):
         game = next(g for g in ctx["games"] if g["name"] == args["juego"])
         return {"do": "game", "appid": game["appid"]}
     if name == "buenas_noches":
-        return [{"do": "goodnight", "say": ""}, {"do": "shutdown_in", "seconds": max(15, args.get("segundos") or 15)}]
+        return {"do": "goodnight", "say": "", "shutdown": max(15, args.get("segundos") or 15)}
     if name in FILE_TOOLS:
         return {"do": "files", "op": name, "ruta": args.get("ruta"), "destino": args.get("destino"),
                 "texto": args.get("texto"), "nombre": args.get("nombre")}
@@ -195,6 +287,15 @@ def _claude_exe():
 
 QUESTION = re.compile(r"^\W*(qu[eé]|c[oó]mo|cu[aá]l(es)?|cu[aá]nto|qui[eé]n(es)?|d[oó]nde|cu[aá]ndo|por qu[eé]|sabes|"
                       r"te acuerdas|recuerdas)\b|\?\s*$", re.I)
+
+
+YES = re.compile(r"^\W*(s[ií]|vale|venga|dale|claro|ok|okay|adelante|hazlo|confirmo|de acuerdo|perfecto)\b", re.I)
+NO = re.compile(r"\b(no|nunca|espera|cancela|anula)\b", re.I)
+
+
+def is_yes(text):
+    """True for a spoken yes ("sí", "vale, hazlo"); anything with a no in it counts as no unless it starts with yes."""
+    return bool(YES.match(text)) or not NO.search(text)
 
 
 def is_question(text):
@@ -242,7 +343,10 @@ class Brain:
         # Short timeout: a cold load takes ~7 s; anything slower means the GPU is busy and Claude is the better bet.
         with urllib.request.urlopen(req, timeout=20) as r:
             out = json.loads(r.read())
-        return {"structured_output": json.loads(out["message"]["content"]),
+        data = json.loads(out["message"]["content"])
+        fields = local_fields(schema)
+        data["acciones"] = [dict(dict.fromkeys(fields), **a) for a in drop_empty(data.get("acciones") or [])]
+        return {"structured_output": data,
                 "usage": {"input_tokens": out.get("prompt_eval_count"), "output_tokens": out.get("eval_count")}}
 
     def free_gpu(self):
@@ -254,6 +358,22 @@ class Brain:
                                          data=json.dumps({"model": name, "keep_alive": 0}).encode())
             urllib.request.urlopen(req, timeout=10).read()
         return names
+
+    def warm(self):
+        """Starts loading the local model in the background, so the order that follows skips the ~7 s cold load.
+        Called on the wake word (while the user is still talking) and when a game ends."""
+        if not (self.local_model and self.use_local()):
+            return False
+
+        def load():
+            try:
+                req = urllib.request.Request(self.ollama + "/api/generate", headers={"Content-Type": "application/json"},
+                                             data=json.dumps({"model": self.local_model}).encode())
+                urllib.request.urlopen(req, timeout=30).read()
+            except Exception as exc:
+                self.log("local: no he podido precargar (%s)" % exc)
+        threading.Thread(target=load, daemon=True).start()
+        return True
 
     def _think(self, ctx, prompt):
         """(data, provider). Local first; Claude when the local model asks for internet, fails, or can't be used."""
@@ -326,11 +446,22 @@ class Brain:
             result = {"reply": reply, "ok": True}
             if pending.get("token"):
                 result["confirm"] = pending["token"]
+            if pending.get("cancel"):
+                result["cancel"] = pending["cancel"]
             return result
 
     def _run_tool(self, name, args, ctx, pending):
         try:
             if name == "confirmar_pendiente":
+                # "No apagues el ordenador" sometimes comes back as a confirmation; with a shutdown pending that
+                # would do exactly what the user just refused.
+                if not is_yes(self.order):
+                    # The model means "cancel it" and says so in its reply; no prompt wording moved qwen3.5 off this.
+                    if re.search(r"\bapag", self.order, re.I):
+                        self.log("confirmar: la orden pide no apagar, cancelo el apagado (%s)" % self.order)
+                        return self._run_tool("boton_panel", {"id": "cancelshutdown"}, ctx, pending)
+                    self.log("confirmar: ignorado, la orden no es un sí (%s)" % self.order)
+                    return "", False
                 out = self.confirm_pending()
                 # Claude already words the success; only "nothing was pending" contradicts its reply.
                 return out, out.startswith("No hay nada pendiente")
@@ -353,6 +484,8 @@ class Brain:
             intents = to_intent(name, args, ctx)
             outputs = []
             for intent in intents if isinstance(intents, list) else [intents]:
+                if intent.get("do") == "goodnight" and intent.get("shutdown"):
+                    pending["cancel"] = "cancelshutdown"
                 token = self.park(intent)
                 if token:
                     pending["token"] = token

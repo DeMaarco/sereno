@@ -1,0 +1,635 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="mobile-web-app-capable" content="yes">
+<link href="https://fonts.googleapis.com/css?family=Orbitron:400,500,700|Rajdhani:500,600,700" rel="stylesheet">
+<title>Panel</title>
+<!-- Mismo diseño HUD que index.html, escrito para el navegador de Android 4.0 (Sony Tablet S):
+     sin grid, flex moderno, variables CSS, inset, vw/vh ni backdrop-filter. Se maqueta a tamaño fijo y se escala. -->
+<style>
+* { -webkit-box-sizing: border-box; box-sizing: border-box; -webkit-tap-highlight-color: rgba(0,0,0,0); }
+html, body { margin: 0; padding: 0; height: 100%; background: #05080d; color: #e6f6ff; overflow: hidden;
+  font-family: "Rajdhani", "Roboto", sans-serif; -webkit-user-select: none; -webkit-touch-callout: none; }
+.num { font-family: "Orbitron", "Roboto", monospace; }
+
+#bg { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background-color: #05080d; background-position: center;
+  -webkit-background-size: cover; background-size: cover; opacity: 0; -webkit-transition: opacity 1.2s; transition: opacity 1.2s; }
+#bg.on { opacity: .22; }
+#grid { position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+  background-image: -webkit-radial-gradient(50% 40%, ellipse cover, rgba(0,0,0,0) 30%, rgba(0,0,0,.7) 100%),
+    -webkit-linear-gradient(top, rgba(41,231,255,.05) 1px, rgba(0,0,0,0) 1px),
+    -webkit-linear-gradient(left, rgba(41,231,255,.05) 1px, rgba(0,0,0,0) 1px);
+  background-image: radial-gradient(ellipse at 50% 40%, rgba(0,0,0,0) 30%, rgba(0,0,0,.7) 100%),
+    linear-gradient(to bottom, rgba(41,231,255,.05) 1px, rgba(0,0,0,0) 1px),
+    linear-gradient(to right, rgba(41,231,255,.05) 1px, rgba(0,0,0,0) 1px);
+  -webkit-background-size: 100% 100%, 32px 32px, 32px 32px; background-size: 100% 100%, 32px 32px, 32px 32px; }
+
+#wrap { position: absolute; top: 0; left: 0; width: 1280px; height: 648px; -webkit-transform-origin: 0 0; transform-origin: 0 0; }
+.port #wrap { width: 800px; height: 1130px; }
+
+.panel, .tile { position: absolute; background: rgba(9,17,27,.84); border: 1px solid rgba(41,231,255,.2); border-radius: 14px;
+  box-shadow: inset 0 0 24px rgba(41,231,255,.06); }
+.panel:before, .panel:after { content: ""; position: absolute; width: 12px; height: 12px; border-color: #29e7ff; border-style: solid; opacity: .8; }
+.panel:before { top: -1px; left: -1px; border-width: 2px 0 0 2px; border-top-left-radius: 14px; }
+.panel:after { bottom: -1px; right: -1px; border-width: 0 2px 2px 0; border-bottom-right-radius: 14px; }
+.lbl { font-size: 12px; letter-spacing: 2px; text-transform: uppercase; color: #7f97ab; font-weight: 600; }
+.glow { color: #29e7ff; text-shadow: 0 0 10px rgba(41,231,255,.65), 0 0 2px rgba(41,231,255,.9); }
+
+/* ---------- posiciones: horizontal (1280x648) ---------- */
+#clockbox { left: 8px; top: 8px; width: 310px; height: 112px; }
+#vitals { left: 8px; top: 128px; width: 310px; height: 512px; }
+#np { left: 326px; top: 8px; width: 946px; height: 176px; }
+#t-prev { left: 326px; top: 192px; width: 182px; height: 120px; }
+#t-playpause { left: 517px; top: 192px; width: 182px; height: 120px; }
+#t-next { left: 708px; top: 192px; width: 182px; height: 120px; }
+#t-mute { left: 899px; top: 192px; width: 182px; height: 120px; }
+#t-mic { left: 1090px; top: 192px; width: 182px; height: 120px; }
+#volbox { left: 326px; top: 320px; width: 946px; height: 66px; }
+#tabs { left: 326px; top: 394px; width: 946px; height: 42px; }
+#pages { position: absolute; left: 326px; top: 444px; width: 946px; height: 196px; }
+
+/* ---------- posiciones: vertical (800x1130) ---------- */
+.port #clockbox { left: 8px; top: 8px; width: 784px; height: 96px; }
+.port #vitals { left: 8px; top: 112px; width: 784px; height: 150px; }
+.port #np { left: 8px; top: 270px; width: 784px; height: 190px; }
+.port #t-prev { left: 8px; top: 468px; width: 152px; height: 120px; }
+.port #t-playpause { left: 166px; top: 468px; width: 152px; height: 120px; }
+.port #t-next { left: 324px; top: 468px; width: 152px; height: 120px; }
+.port #t-mute { left: 482px; top: 468px; width: 152px; height: 120px; }
+.port #t-mic { left: 640px; top: 468px; width: 152px; height: 120px; }
+.port #volbox { left: 8px; top: 596px; width: 784px; height: 70px; }
+.port #tabs { left: 8px; top: 674px; width: 784px; height: 44px; }
+.port #pages { left: 8px; top: 726px; width: 784px; height: 396px; }
+
+/* ---------- reloj ---------- */
+.host { position: absolute; left: 14px; top: 12px; right: 14px; font-size: 12px; letter-spacing: 1.5px; text-transform: uppercase; color: #7f97ab; white-space: nowrap; overflow: hidden; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 4px; background: #ff4d5e; margin-right: 6px; box-shadow: 0 0 8px #ff4d5e; }
+.dot.on { background: #3dffa8; box-shadow: 0 0 8px #3dffa8; }
+#clock { position: absolute; left: 12px; top: 30px; font-size: 52px; font-weight: 500; line-height: 1; letter-spacing: 1px; white-space: nowrap; }
+#clock small { font-size: 20px; opacity: .7; margin-left: 4px; }
+#date { position: absolute; left: 14px; bottom: 12px; white-space: nowrap; color: #7f97ab; text-transform: uppercase; letter-spacing: 2px; font-size: 13px; font-weight: 600; }
+.port #clock { top: 32px; font-size: 50px; }
+.port #date { left: auto; right: 16px; bottom: 14px; font-size: 15px; }
+
+/* ---------- vitales ---------- */
+#rings { position: absolute; left: 10px; top: 14px; width: 290px; height: 90px; }
+.port #rings { left: 12px; top: 12px; width: 290px; }
+.ring { position: relative; float: left; width: 86px; height: 86px; margin: 0 5px 0 5px; }
+.ring canvas { position: absolute; left: 0; top: 0; width: 86px; height: 86px; }
+.ring .ticks { position: absolute; left: 0; top: 0; width: 86px; height: 86px; border-radius: 43px; border: 2px dotted rgba(41,231,255,.35); }
+.ring .c { position: absolute; left: 0; top: 25px; width: 86px; text-align: center; }
+.ring .n { font-size: 18px; font-weight: 700; }
+.ring .n small { font-size: 10px; opacity: .7; }
+.ring .k { font-size: 11px; letter-spacing: 1.5px; color: #7f97ab; font-weight: 700; white-space: nowrap; }
+.ring .k i { font-style: normal; color: #ffb43a; letter-spacing: .5px; }
+#legend { position: absolute; left: 14px; right: 14px; top: 116px; height: 18px; font-size: 11px; white-space: nowrap; }
+#legend span { float: left; width: 25%; }
+#legend span.r { text-align: right; }
+.c1 { color: #29e7ff; } .c2 { color: #ff4fb8; } .c3 { color: #ffb43a; } .c4 { color: #3dffa8; }
+#chart { position: absolute; left: 14px; top: 138px; width: 282px; height: 330px; }
+#foot { position: absolute; left: 14px; right: 14px; bottom: 12px; font-size: 12px; color: #7f97ab; font-weight: 600; letter-spacing: .5px; white-space: nowrap; }
+#foot span { float: left; width: 33.3%; }
+#foot span.m { text-align: center; } #foot span.r { text-align: right; }
+#foot b { color: #e6f6ff; font-size: 12px; font-weight: 500; }
+.port #legend { left: 320px; top: 12px; }
+.port #chart { left: 320px; top: 34px; width: 450px; height: 76px; }
+
+/* ---------- ahora suena ---------- */
+#cover { position: absolute; left: 14px; top: 14px; width: 148px; height: 148px; border-radius: 10px; background-color: rgba(41,231,255,.08);
+  background-position: center; -webkit-background-size: cover; background-size: cover; box-shadow: 0 0 18px rgba(0,0,0,.6), 0 0 0 1px rgba(41,231,255,.2);
+  text-align: center; line-height: 148px; font-size: 40px; color: #e6f6ff; }
+.port #cover { width: 162px; height: 162px; line-height: 162px; }
+#npinfo { position: absolute; left: 186px; right: 20px; top: 26px; }
+.port #npinfo { left: 196px; top: 34px; }
+.src { font-size: 13px; color: #29e7ff; font-weight: 700; letter-spacing: 2px; text-transform: uppercase; white-space: nowrap; overflow: hidden; }
+.eq { display: inline-block; height: 11px; margin-left: 6px; position: relative; width: 14px; vertical-align: -1px; }
+.eq i { position: absolute; bottom: 0; width: 2px; height: 40%; background: #29e7ff; }
+.eq i.a { left: 0; height: 60%; } .eq i.b { left: 4px; height: 100%; } .eq i.c { left: 8px; height: 45%; }
+.paused .eq i, .idle .eq i { height: 30%; }
+.idle .eq { visibility: hidden; }
+#nptitle { font-size: 30px; font-weight: 700; line-height: 1.1; margin-top: 4px; max-height: 66px; overflow: hidden; }
+.idle #nptitle { color: #7f97ab; font-weight: 500; }
+#npartist { font-size: 18px; color: #7f97ab; font-weight: 600; margin-top: 4px; white-space: nowrap; overflow: hidden; }
+#prog { position: absolute; left: 186px; right: 20px; bottom: 20px; height: 14px; font-size: 11px; color: #7f97ab; }
+.port #prog { left: 196px; bottom: 28px; }
+#prog .pb { position: absolute; left: 44px; right: 44px; top: 5px; height: 3px; background: rgba(41,231,255,.15); border-radius: 2px; overflow: hidden; }
+#prog .pb i { display: block; height: 3px; width: 0; background: #29e7ff; box-shadow: 0 0 6px #29e7ff; }
+#ppos { position: absolute; left: 0; top: 0; } #pdur { position: absolute; right: 0; top: 0; }
+
+/* ---------- botones ---------- */
+.tile { text-align: center; overflow: hidden; -webkit-transition: background .15s, box-shadow .15s, border-color .15s; transition: background .15s, box-shadow .15s, border-color .15s; }
+.tile .in { position: absolute; left: 0; right: 0; top: 50%; margin-top: -40px; }
+.ic { position: relative; width: 50px; height: 50px; margin: 0 auto 8px; border-radius: 25px; color: #29e7ff;
+  background: -webkit-radial-gradient(center, circle cover, rgba(41,231,255,.18) 0%, rgba(41,231,255,.04) 55%, rgba(41,231,255,0) 72%);
+  background: radial-gradient(circle, rgba(41,231,255,.18) 0%, rgba(41,231,255,.04) 55%, rgba(41,231,255,0) 72%); }
+.ic:before { content: ""; position: absolute; left: -4px; top: -4px; right: -4px; bottom: -4px; border-radius: 50px; border: 1.5px dashed rgba(41,231,255,.35); }
+.ic:after { content: ""; position: absolute; left: 1px; top: 1px; right: 1px; bottom: 1px; border-radius: 50px; border: 1px solid rgba(41,231,255,.14);
+  border-top-color: rgba(41,231,255,.75); }
+.ic svg { position: absolute; left: 11px; top: 11px; width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; overflow: visible; }
+.ic svg .f { fill: currentColor; }
+.ic svg .d { stroke-width: 2.6; }
+#t-playpause .in { margin-top: -46px; }
+#t-playpause .ic { width: 64px; height: 64px; border-radius: 32px; }
+#t-playpause .ic svg { left: 16px; top: 16px; width: 32px; height: 32px; }
+.tx { font-size: 16px; font-weight: 600; letter-spacing: .5px; color: #cfe6f3; white-space: nowrap; overflow: hidden; padding: 0 4px; }
+.tile.press { border-color: #29e7ff; box-shadow: 0 0 18px rgba(41,231,255,.45), inset 0 0 18px rgba(41,231,255,.2); }
+.tile.press .ic:before { border-color: #29e7ff; }
+.tile.ok { border-color: #3dffa8; box-shadow: 0 0 16px rgba(61,255,168,.45); }
+.tile.err { border-color: #ff4d5e; box-shadow: 0 0 16px rgba(255,77,94,.5); }
+.tile.danger .ic { color: #ff8a96; }
+.tile.danger .ic:before { border-color: rgba(255,138,150,.35); }
+.tile.danger .tx { color: #ffb0b8; }
+.tile.active { border-color: #ff4d5e; background: rgba(80,14,28,.6); box-shadow: inset 0 0 22px rgba(255,77,94,.35); }
+.tile.active .ic { color: #ff4d5e; }
+.tile.active .ic:before { border-color: rgba(255,77,94,.55); }
+.tile.active .ic:after { border-top-color: #ff4d5e; }
+.tile.active .tx { color: #ffc3c9; }
+.tile.small .in { margin-top: -34px; }
+.tile.small .ic { width: 42px; height: 42px; margin-bottom: 6px; }
+.tile.small .ic svg { left: 9px; top: 9px; width: 24px; height: 24px; }
+.tile.small .tx { font-size: 14px; }
+
+/* ---------- volumen ---------- */
+#volbox .lbl { position: absolute; left: 16px; top: 12px; }
+#volv { position: absolute; right: 16px; top: 8px; font-size: 16px; }
+#vtrack { position: absolute; left: 16px; right: 16px; top: 38px; height: 6px; border-radius: 3px; background: rgba(41,231,255,.14); box-shadow: 0 0 10px rgba(41,231,255,.3); }
+.port #vtrack { top: 42px; }
+#vfill { position: absolute; left: 0; top: 0; height: 6px; width: 0; border-radius: 3px; background: #29e7ff; box-shadow: 0 0 10px #29e7ff; }
+#vthumb { position: absolute; top: -9px; width: 24px; height: 24px; margin-left: -12px; border-radius: 12px; background: #dffaff;
+  box-shadow: 0 0 0 3px rgba(41,231,255,.35), 0 0 14px #29e7ff; }
+#volhit { position: absolute; left: 0; right: 0; top: 0; bottom: 0; }
+
+/* ---------- pestañas ---------- */
+#tabs { padding: 4px; }
+#tabs span { float: left; width: 33.333%; height: 32px; line-height: 32px; text-align: center; color: #7f97ab; font-size: 15px; font-weight: 700;
+  letter-spacing: 1px; text-transform: uppercase; border-radius: 9px; position: relative; }
+.port #tabs span { height: 34px; line-height: 34px; }
+#tabs span.on { color: #29e7ff; background: rgba(41,231,255,.08); text-shadow: 0 0 8px rgba(41,231,255,.6); }
+#tabs span.on:after { content: ""; position: absolute; left: 22%; right: 22%; bottom: 2px; height: 2px; background: #29e7ff; box-shadow: 0 0 8px #29e7ff; border-radius: 2px; }
+.page { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: none; }
+.page.on { display: block; }
+
+/* Sin animaciones continuas: en el Tegra 2 cada fotograma repinta toda la página escalada. */
+
+/* ---------- login ---------- */
+#login { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #05080d; display: none; text-align: center; padding-top: 110px; }
+#login.on { display: block; }
+#login h1 { font-weight: 500; font-size: 26px; letter-spacing: 4px; margin: 0 0 8px; }
+#login p { color: #7f97ab; margin: 0 0 18px; font-size: 17px; }
+#pin { font-size: 28px; letter-spacing: 8px; text-align: center; width: 240px; padding: 10px; border-radius: 12px; border: 1px solid rgba(41,231,255,.3);
+  background: rgba(9,17,27,.84); color: #29e7ff; }
+#go { display: block; margin: 14px auto 0; width: 240px; padding: 12px; font-size: 18px; font-weight: 700; letter-spacing: 2px; border: 1px solid #29e7ff;
+  border-radius: 12px; background: rgba(41,231,255,.12); color: #29e7ff; box-shadow: 0 0 14px rgba(41,231,255,.35); }
+#lerr { color: #ff4d5e; margin-top: 12px; font-size: 16px; }
+</style>
+</head>
+<body>
+<div id="bg"></div>
+<div id="grid"></div>
+
+<div id="wrap">
+  <div class="panel" id="clockbox">
+    <div class="host"><span class="dot" id="dot"></span><span id="host">Conectando…</span></div>
+    <div class="num glow" id="clock">--:--</div>
+    <div id="date"></div>
+  </div>
+
+  <div class="panel" id="vitals">
+    <div id="rings">
+      <div class="ring" id="r-cpu"><canvas width="86" height="86"></canvas><div class="ticks"></div>
+        <div class="c"><div class="n num glow" id="cpu">–</div><div class="k" id="kcpu">CPU</div></div></div>
+      <div class="ring" id="r-ram"><canvas width="86" height="86"></canvas><div class="ticks rev"></div>
+        <div class="c"><div class="n num glow" id="ram">–</div><div class="k">RAM</div></div></div>
+      <div class="ring" id="r-gpu"><canvas width="86" height="86"></canvas><div class="ticks"></div>
+        <div class="c"><div class="n num glow" id="gpu">–</div><div class="k" id="kgpu">GPU</div></div></div>
+    </div>
+    <div id="legend" class="num"><span class="c1">CPU</span><span class="c4">GPU</span><span class="c2 r">↓ <b id="down">–</b></span><span class="c3 r">↑ <b id="up">–</b></span></div>
+    <canvas id="chart"></canvas>
+    <div id="foot"><span>DISCO <b class="num" id="disk">–</b></span><span class="m">VRAM <b class="num" id="vram">–</b></span><span class="r">ON <b class="num" id="uptime">–</b></span></div>
+  </div>
+
+  <div class="panel idle" id="np">
+    <div id="cover">♪</div>
+    <div id="npinfo">
+      <div class="src"><span id="npsrc">Ahora suena</span><span class="eq"><i class="a"></i><i class="b"></i><i class="c"></i></span></div>
+      <div id="nptitle">Nada sonando</div>
+      <div id="npartist"></div>
+    </div>
+    <div id="prog" class="num"><span id="ppos">0:00</span><div class="pb"><i id="pbar"></i></div><span id="pdur">0:00</span></div>
+  </div>
+
+  <div class="tile" id="t-prev"></div>
+  <div class="tile" id="t-playpause"></div>
+  <div class="tile" id="t-next"></div>
+  <div class="tile" id="t-mute"></div>
+  <div class="tile" id="t-mic"></div>
+
+  <div class="panel" id="volbox">
+    <span class="lbl">Volumen</span><b class="num glow" id="volv">–</b>
+    <div id="vtrack"><div id="vfill"></div><div id="vthumb"></div></div>
+    <div id="volhit"></div>
+  </div>
+
+  <div class="panel" id="tabs"><span data-p="atajos" class="on">Atajos</span><span data-p="sistema">Sistema</span><span data-p="juego">Juegos</span></div>
+  <div id="pages">
+    <div class="page on" id="p-atajos"></div>
+    <div class="page" id="p-sistema"></div>
+    <div class="page" id="p-juego"></div>
+  </div>
+</div>
+
+<div id="login">
+  <h1 class="num">PANEL</h1>
+  <p>Escribe el PIN que aparece en el PC</p>
+  <input id="pin" class="num" type="tel" maxlength="12" autocomplete="off">
+  <span id="go">ENTRAR</span>
+  <div id="lerr"></div>
+</div>
+
+<script>
+(function () {
+  var DAYS = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
+  var MONTHS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+  var MEDIA = { prev: 1, playpause: 1, next: 1, mute: 1, mic: 1 };
+  var offset = 0, playing = null, coverId = null, loginOpen = false, loaded = false, failures = 0, uiVersion = 0;
+  var volume = null, volTouchedAt = 0, volTimer = null, tiles = {}, port = false, rings = {};
+  var hist = { cpu: [], gpu: [], down: [], up: [] }, HIST = 60, lastState = null;
+
+  var ICONS = {
+    prev: '<path d="M6 5v14"/><path d="M19 6l-9 6 9 6z"/>',
+    next: '<path d="M18 5v14"/><path d="M5 6l9 6-9 6z"/>',
+    play: '<path d="M8 5l11 7-11 7z"/>',
+    pause: '<path d="M8.5 5v14M15.5 5v14" style="stroke-width:2.6"/>',
+    vol: '<path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.5 8.5 0 0 1 0 12"/>',
+    volx: '<path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16.5 9.5l5 5M21.5 9.5l-5 5"/>',
+    mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5V21M8.5 21h7"/>',
+    micoff: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5V21M8.5 21h7"/><path d="M3.5 3.5l17 17"/>',
+    video: '<rect x="2.5" y="5.5" width="19" height="13" rx="4"/><path d="M10 9.3v5.4l4.6-2.7z" class="f"/>',
+    music: '<circle cx="12" cy="12" r="9.5"/><path d="M7 9.4c3.4-1.1 6.9-.8 10 .9"/><path d="M7.8 12.6c2.8-.8 5.5-.6 7.8.7"/><path d="M8.7 15.6c2-.5 3.9-.4 5.6.5"/>',
+    chat: '<path d="M4 5h16v10.5H9.5L4 19.5z"/><path d="M8.5 10.3h.01M12 10.3h.01M15.5 10.3h.01" class="d"/>',
+    globe: '<circle cx="12" cy="12" r="9.5"/><path d="M2.5 12h19"/><path d="M12 2.5c3.2 3.3 3.2 15.7 0 19M12 2.5c-3.2 3.3-3.2 15.7 0 19"/>',
+    folder: '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18z"/>',
+    monitor: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/>',
+    monitoroff: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/><path d="M5 2.5l14 16"/>',
+    swap: '<path d="M4 8h14l-3.5-3.5"/><path d="M20 16H6l3.5 3.5"/>',
+    crop: '<path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><circle cx="12" cy="12" r="2.5"/>',
+    copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/>',
+    paste: '<rect x="5" y="4.5" width="14" height="16.5" rx="2"/><path d="M9 6.5V3h6v3.5z"/><path d="M9 12h6M9 16h4"/>',
+    undo: '<path d="M9 5.5L4 10.5l5 5"/><path d="M4 10.5h10.5a5 5 0 0 1 0 10H11"/>',
+    pulse: '<path d="M3 12h4l2.5-6.5 5 13 2.5-6.5h4"/>',
+    pad: '<path d="M7.5 7h9a4.5 4.5 0 0 1 4.4 5.4l-.9 4.1a2.5 2.5 0 0 1-4.3 1.2L14 16h-4l-1.7 1.7a2.5 2.5 0 0 1-4.3-1.2l-.9-4.1A4.5 4.5 0 0 1 7.5 7z"/><path d="M8 10v4M6 12h4"/><path d="M15.5 11h.01M17.5 13h.01" class="d"/>',
+    grid: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>',
+    layers: '<path d="M12 3.5l9 5-9 5-9-5z"/><path d="M3 12.5l9 5 9-5"/><path d="M3 16.5l9 5 9-5"/>',
+    history: '<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3 3.5V8h4.5"/><path d="M12 8v4l2.7 2.7"/>',
+    rec: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4" class="f"/>',
+    camera: '<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/>',
+    lock: '<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><path d="M12 14.5v2"/>',
+    moon: '<path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/>',
+    restart: '<path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v4.5h-4.5"/>',
+    power: '<path d="M12 3v8"/><path d="M6.6 6.6a8 8 0 1 0 10.8 0"/>',
+    cancel: '<circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/>',
+    sliders: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+    calc: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8"/><path d="M8.5 12h.01M12 12h.01M15.5 12h.01M8.5 16h.01M12 16h.01M15.5 16h.01" class="d"/>',
+    headset: '<path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4.5" height="6.5" rx="1.5"/><rect x="16.5" y="14" width="4.5" height="6.5" rx="1.5"/>',
+    speaker: '<rect x="5.5" y="2.5" width="13" height="19" rx="2.5"/><circle cx="12" cy="14.5" r="3.5"/><path d="M12 7h.01" class="d"/>',
+    bubble: '<path d="M12 3.5a8.5 8.5 0 0 0-7.4 12.7L3.5 20.5l4.4-1.1A8.5 8.5 0 1 0 12 3.5z"/><path d="M9 9.5c0 3 2.5 5.5 5.5 5.5l1-1.5-2-1-1 .8a3.5 3.5 0 0 1-1.8-1.8l.8-1-1-2z"/>',
+    code: '<path d="M8.5 7.5L4 12l4.5 4.5M15.5 7.5L20 12l-4.5 4.5M13.5 5l-3 14"/>',
+    term: '<rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M7 9.5l3 2.5-3 2.5M12.5 15h4.5"/>',
+    broadcast: '<circle cx="12" cy="12" r="2.5"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14"/>'
+  };
+  var ICON_FOR = {
+    prev: "prev", playpause: "play", next: "next", mute: "vol", mic: "mic",
+    youtube: "video", spotify: "music", discord: "chat", browser: "globe", explorer: "folder", desktop: "monitor",
+    alttab: "swap", screenshot: "crop", copy: "copy", paste: "paste", undo: "undo", taskmgr: "pulse",
+    whatsapp: "bubble", t3code: "code", vscode: "code", terminal: "term", obs: "broadcast",
+    steam: "pad", steamlib: "grid", gamebar: "layers", clip: "history", record: "rec", gameshot: "camera",
+    gamemic: "mic", gamemute: "vol",
+    lock: "lock", monitoroff: "monitoroff", sleep: "moon", restart: "restart", shutdown: "power",
+    cancelshutdown: "cancel", settings: "sliders", calc: "calc"
+  };
+
+  function $(id) { return document.getElementById(id); }
+  function pad(n) { return n < 10 ? "0" + n : "" + n; }
+  function ms() { return new Date().getTime(); }
+  function now() { return ms() + offset; }
+  function text(id, v) { var el = $(id); if (el.textContent !== v) el.textContent = v; }
+  function html(el, v) { if (el.innerHTML !== v) el.innerHTML = v; }
+  function hasClass(el, c) { return (" " + el.className + " ").indexOf(" " + c + " ") >= 0; }
+  function addClass(el, c) { if (!hasClass(el, c)) el.className += " " + c; }
+  function delClass(el, c) { el.className = (" " + el.className + " ").split(" " + c + " ").join(" ").replace(/^\s+|\s+$/g, ""); }
+  function toggle(el, c, on) { if (on) addClass(el, c); else delClass(el, c); }
+
+  function req(method, url, body, cb) {
+    var x = new XMLHttpRequest();
+    x.open(method, url, true);
+    if (method === "POST") {
+      x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+      x.setRequestHeader("X-Panel", "1");
+    }
+    x.onreadystatechange = function () {
+      if (x.readyState !== 4) return;
+      var data = null;
+      try { data = JSON.parse(x.responseText); } catch (e) {}
+      cb(x.status, data);
+    };
+    x.send(body || null);
+  }
+
+  function bytes(n) {
+    var u = ["B", "K", "M", "G", "T"], i = 0;
+    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    return (n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)) + u[i];
+  }
+  function mmss(s) { s = Math.max(0, Math.floor(s)); return Math.floor(s / 60) + ":" + pad(s % 60); }
+  function dur(s) {
+    var d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+    return d ? d + "d " + h + "h" : h + "h " + m + "m";
+  }
+
+  // Sin shadowBlur: el desenfoque por software del Tegra 2 es lo más caro de pintar.
+  function drawRing(id, pct, color) {
+    pct = Math.round(Math.max(0, Math.min(100, pct)));
+    if (pct > 90) color = "#ff4d5e"; else if (pct > 75) color = "#ffb43a";
+    if (rings[id] === pct + color) return;
+    rings[id] = pct + color;
+    var cv = $("r-" + id).getElementsByTagName("canvas")[0], g = cv.getContext("2d"), c = 43, r = 36;
+    g.clearRect(0, 0, 86, 86);
+    g.lineWidth = 6; g.lineCap = "round";
+    g.beginPath(); g.arc(c, c, r, 0, Math.PI * 2, false); g.strokeStyle = "rgba(41,231,255,.12)"; g.stroke();
+    if (pct > 0) {
+      g.beginPath(); g.arc(c, c, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct / 100, false);
+      g.strokeStyle = color; g.stroke();
+    }
+  }
+
+  function drawChart() {
+    var cv = $("chart"), w = cv.offsetWidth, h = cv.offsetHeight, dpr = 1;
+    if (!w || !h) return;
+    if (cv.width !== w * dpr || cv.height !== h * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+    var g = cv.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    g.strokeStyle = "rgba(41,231,255,.08)"; g.lineWidth = 1;
+    for (var y = 1; y < 4; y++) { g.beginPath(); g.moveTo(0, Math.round(h * y / 4) + .5); g.lineTo(w, Math.round(h * y / 4) + .5); g.stroke(); }
+    var netMax = 64 * 1024;
+    for (var i = 0; i < hist.down.length; i++) netMax = Math.max(netMax, hist.down[i], hist.up[i]);
+    function line(data, max, color, fill) {
+      if (data.length < 2) return;
+      var step = w / (HIST - 1), x0 = w - (data.length - 1) * step;
+      g.beginPath();
+      for (var i = 0; i < data.length; i++) {
+        var x = x0 + i * step, yv = h - 2 - (h - 4) * Math.min(1, data[i] / max);
+        if (i) g.lineTo(x, yv); else g.moveTo(x, yv);
+      }
+      g.strokeStyle = color; g.lineWidth = 1.6; g.stroke();
+      if (fill) {
+        g.lineTo(w, h); g.lineTo(x0, h); g.closePath();
+        var grad = g.createLinearGradient(0, 0, 0, h);
+        grad.addColorStop(0, fill); grad.addColorStop(1, "rgba(0,0,0,0)");
+        g.fillStyle = grad; g.fill();
+      }
+    }
+    line(hist.down, netMax, "#ff4fb8", "rgba(255,79,184,.18)");
+    line(hist.up, netMax, "#ffb43a", null);
+    line(hist.gpu, 100, "#3dffa8", null);
+    line(hist.cpu, 100, "#29e7ff", "rgba(41,231,255,.22)");
+  }
+
+  function tick() {
+    var d = new Date(now());
+    html($("clock"), pad(d.getHours()) + ":" + pad(d.getMinutes()) + "<small>" + pad(d.getSeconds()) + "</small>");
+    text("date", DAYS[d.getDay()] + " · " + d.getDate() + " " + MONTHS[d.getMonth()]);
+    if (playing && playing.duration > 0) {
+      var pos = playing.position + (playing.status === "Playing" ? (now() - playing.updated) / 1000 : 0);
+      pos = Math.min(Math.max(pos, 0), playing.duration);
+      text("ppos", mmss(pos)); text("pdur", mmss(playing.duration));
+      $("pbar").style.width = (pos / playing.duration * 100).toFixed(2) + "%";
+      $("prog").style.visibility = "visible";
+    } else {
+      $("prog").style.visibility = "hidden";
+    }
+  }
+
+  function online(ok, txt) {
+    $("dot").className = ok ? "dot on" : "dot";
+    if (txt) text("host", txt);
+  }
+  function showLogin(show) {
+    if (show && !loginOpen) $("pin").value = "";
+    loginOpen = show;
+    $("login").className = show ? "on" : "";
+  }
+
+  function setVolUI(v) {
+    volume = v;
+    text("volv", v + "%");
+    $("vfill").style.width = v + "%";
+    $("vthumb").style.left = v + "%";
+  }
+  function setCover(id) {
+    if (id === coverId) return;
+    coverId = id;
+    var url = id ? "url(/api/cover?v=" + id + ")" : "";
+    $("cover").style.backgroundImage = url;
+    $("cover").textContent = id ? "" : "♪";
+    $("bg").style.backgroundImage = url;
+    $("bg").className = id ? "on" : "";
+  }
+
+  function setIcon(t, name) {
+    if (!ICONS[name] || t.icon === name) return;
+    t.icon = name;
+    t.ic.innerHTML = '<svg viewBox="0 0 24 24">' + ICONS[name] + "</svg>";
+  }
+  function fillTile(el, a) {
+    el.innerHTML = "";
+    var inner = document.createElement("div"); inner.className = "in";
+    var ic = document.createElement("div"); ic.className = "ic";
+    var tx = document.createElement("div"); tx.className = "tx"; tx.textContent = a.label;
+    inner.appendChild(ic); inner.appendChild(tx); el.appendChild(inner);
+    var t = { el: el, ic: ic, tx: tx, action: a, icon: null };
+    setIcon(t, ICON_FOR[a.id] || "grid");
+    if (a.confirm) addClass(el, "danger");
+    el.addEventListener("touchstart", function () { addClass(el, "press"); }, false);
+    el.addEventListener("touchend", function () { delClass(el, "press"); }, false);
+    el.addEventListener("touchcancel", function () { delClass(el, "press"); }, false);
+    el.onclick = function () { runAction(a, el); };
+    tiles[a.id] = t;
+  }
+  function flash(el, cls) {
+    delClass(el, "press"); addClass(el, cls);
+    setTimeout(function () { delClass(el, cls); }, 450);
+  }
+  function runAction(a, el) {
+    if (a.confirm && !window.confirm("¿Seguro que quieres " + a.label.toLowerCase() + " el PC?")) return;
+    req("POST", "/api/action", "id=" + encodeURIComponent(a.id), function (status, r) {
+      if (status === 401) { showLogin(true); return; }
+      flash(el, status === 200 ? "ok" : "err");
+      if (status !== 200 && r && r.error) alert(r.error);
+      setTimeout(poll, 300);
+    });
+  }
+
+  function layoutPage(box) {
+    var list = box.children, n = list.length;
+    if (!n) return;
+    var W = port ? 784 : 946, H = port ? 396 : 196, gap = 8;
+    var cols = port ? 4 : 6, rows = Math.ceil(n / cols);
+    if (!port && rows > 2) { cols = Math.ceil(n / 2); rows = 2; }
+    var w = (W - gap * (cols - 1)) / cols, h = Math.min(130, (H - gap * (rows - 1)) / rows);
+    for (var i = 0; i < n; i++) {
+      var s = list[i].style, c = i % cols, r = Math.floor(i / cols);
+      s.left = Math.round(c * (w + gap)) + "px"; s.top = Math.round(r * (h + gap)) + "px";
+      s.width = Math.round(w) + "px"; s.height = Math.round(h) + "px";
+      toggle(list[i], "small", h < 110 || w < 140);
+    }
+  }
+  function layoutPages() {
+    layoutPage($("p-atajos")); layoutPage($("p-sistema")); layoutPage($("p-juego"));
+  }
+
+  function loadActions() {
+    req("GET", "/api/actions", null, function (status, list) {
+      if (status !== 200 || !list) return;
+      loaded = true;
+      tiles = {};
+      $("p-atajos").innerHTML = ""; $("p-sistema").innerHTML = ""; $("p-juego").innerHTML = "";
+      for (var i = 0; i < list.length; i++) {
+        var a = list[i];
+        if (MEDIA[a.id]) { fillTile($("t-" + a.id), a); continue; }
+        var el = document.createElement("div"); el.className = "tile";
+        ($("p-" + a.page) || $("p-atajos")).appendChild(el);
+        fillTile(el, a);
+      }
+      layoutPages();
+      if (lastState) render(lastState);
+    });
+  }
+
+  function render(s) {
+    lastState = s;
+    offset = s.time - ms();
+    // La tablet deja la página abierta días; recarga si el panel se actualiza en el PC.
+    if (s.ui) { if (!uiVersion) uiVersion = s.ui; else if (s.ui !== uiVersion) { location.reload(); return; } }
+    online(true, s.host);
+    var rp = s.ram_used / s.ram_total * 100;
+    drawRing("cpu", s.cpu, "#29e7ff"); html($("cpu"), Math.round(s.cpu) + "<small>%</small>");
+    drawRing("ram", rp, "#29e7ff"); html($("ram"), Math.round(rp) + "<small>%</small>");
+    if (s.gpu !== null && s.gpu !== undefined) { drawRing("gpu", s.gpu, "#3dffa8"); html($("gpu"), Math.round(s.gpu) + "<small>%</small>"); }
+    html($("kcpu"), s.cpu_temp ? "CPU <i>" + s.cpu_temp + "°</i>" : "CPU");
+    html($("kgpu"), s.gpu_temp ? "GPU <i>" + s.gpu_temp + "°</i>" : "GPU");
+    text("down", bytes(s.net_down) + "/s");
+    text("up", bytes(s.net_up) + "/s");
+    text("disk", bytes(s.disk_total - s.disk_used));
+    text("vram", s.vram_used ? (s.vram_used / 1073741824).toFixed(1) + (s.vram_total ? "/" + Math.round(s.vram_total / 1073741824) : "") + "G" : "–");
+    text("uptime", dur(s.uptime));
+    hist.cpu.push(s.cpu); hist.gpu.push(s.gpu || 0); hist.down.push(s.net_down); hist.up.push(s.net_up);
+    if (hist.cpu.length > HIST) { hist.cpu.shift(); hist.gpu.shift(); hist.down.shift(); hist.up.shift(); }
+    drawChart();
+
+    var p = s.playing;
+    playing = p;
+    $("np").className = "panel" + (p ? (p.status && p.status !== "Playing" ? " paused" : "") : " idle");
+    text("npsrc", p ? p.source + (p.status && p.status !== "Playing" ? " · en pausa" : "") : "Ahora suena");
+    text("nptitle", p ? p.title : "Nada sonando");
+    text("npartist", p ? (p.artist || p.album || "") : "");
+    setCover(p && p.cover ? p.cover : null);
+
+    if (s.volume === null) text("volv", "sin salida");
+    else if (ms() - volTouchedAt > 1500) setVolUI(s.volume);
+
+    var t = tiles.playpause;
+    if (t) {
+      var isPlaying = p && p.status === "Playing";
+      setIcon(t, isPlaying ? "pause" : "play");
+      t.tx.textContent = isPlaying ? "Pausa" : "Reproducir";
+    }
+    if (tiles.mute) {
+      toggle(tiles.mute.el, "active", s.muted);
+      setIcon(tiles.mute, s.muted ? "volx" : "vol");
+      tiles.mute.tx.textContent = s.muted ? "Silenciado" : "Silenciar";
+    }
+    if (tiles.mic) {
+      toggle(tiles.mic.el, "active", s.mic_muted);
+      setIcon(tiles.mic, s.mic_muted ? "micoff" : "mic");
+      tiles.mic.tx.textContent = s.mic_muted === null ? "Sin micrófono" : (s.mic_muted ? "Micro silenciado" : "Micro activo");
+    }
+    tick();
+  }
+
+  function poll() {
+    if (loginOpen) return;
+    req("GET", "/api/state", null, function (status, s) {
+      if (status === 401) { online(false, "Sin acceso"); showLogin(true); return; }
+      if (status !== 200 || !s) {
+        failures++;
+        if (failures > 2) online(false, "Sin conexión con el PC");
+        return;
+      }
+      failures = 0;
+      if (!loaded) loadActions();
+      render(s);
+    });
+  }
+
+  function volAt(e) {
+    if (volume === null) return;
+    var p = e.touches && e.touches.length ? e.touches[0] : e, r = $("vtrack").getBoundingClientRect();
+    volTouchedAt = ms();
+    setVolUI(Math.round(Math.max(0, Math.min(1, (p.clientX - r.left) / r.width)) * 100));
+    if (volTimer) clearTimeout(volTimer);
+    volTimer = setTimeout(function () { volTimer = null; req("POST", "/api/volume", "level=" + volume, function () {}); }, 150);
+    if (e.preventDefault) e.preventDefault();
+  }
+  $("volhit").addEventListener("touchstart", volAt, false);
+  $("volhit").addEventListener("touchmove", volAt, false);
+  $("volhit").addEventListener("mousedown", volAt, false);
+
+  var tabs = $("tabs").getElementsByTagName("span");
+  for (var i = 0; i < tabs.length; i++) {
+    tabs[i].onclick = function () {
+      var want = this.getAttribute("data-p");
+      for (var k = 0; k < tabs.length; k++) {
+        var name = tabs[k].getAttribute("data-p"), on = name === want;
+        tabs[k].className = on ? "on" : "";
+        $("p-" + name).className = "page" + (on ? " on" : "");
+      }
+    };
+  }
+
+  function login() {
+    $("lerr").textContent = "";
+    req("POST", "/api/login", "pin=" + encodeURIComponent($("pin").value), function (status, r) {
+      if (status === 200) { showLogin(false); loaded = false; poll(); return; }
+      $("lerr").textContent = (r && r.error) ? r.error : "No se pudo conectar con el PC";
+    });
+  }
+  $("go").onclick = login;
+  $("pin").onkeyup = function (e) { if (e.keyCode === 13) login(); };
+
+  // Android 4.0 no tiene vw/vh: se maqueta a tamaño fijo y se escala todo a la pantalla real.
+  function fit() {
+    var w = window.innerWidth, h = window.innerHeight;
+    port = h > w;
+    document.body.className = port ? "port" : "";
+    var bw = port ? 800 : 1280, bh = port ? 1130 : 648;
+    var scale = Math.min(w / bw, h / bh), wrap = $("wrap"), tr = "scale(" + scale + ")";
+    wrap.style.webkitTransform = tr; wrap.style.transform = tr;
+    wrap.style.left = Math.round((w - bw * scale) / 2) + "px";
+    wrap.style.top = Math.round((h - bh * scale) / 2) + "px";
+    layoutPages();
+    drawChart();
+  }
+  window.addEventListener("resize", fit, false);
+  window.addEventListener("orientationchange", function () { setTimeout(fit, 400); }, false);
+
+  fit();
+  setInterval(tick, 1000);
+  setInterval(poll, 2000);
+  poll();
+})();
+</script>
+</body>
+</html>

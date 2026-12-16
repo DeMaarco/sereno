@@ -1,0 +1,95 @@
+import datetime
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import asistente  # noqa: E402
+import cerebro  # noqa: E402
+import ventanas  # noqa: E402
+
+EVENING = datetime.datetime(2026, 12, 7, 18, 0)
+
+
+class ClockTest(unittest.TestCase):
+    def secs(self, text, now=EVENING):
+        return asistente.clock_seconds(asistente.numbers_to_digits(asistente.norm(text)), now)
+
+    def test_next_occurrence_without_period(self):
+        self.assertEqual(self.secs("alarma a las siete"), 3600)  # 19:00, not tomorrow at 7
+        self.assertEqual(self.secs("alarma a las 7", datetime.datetime(2026, 12, 7, 6, 0)), 3600)
+
+    def test_half_quarter_and_period(self):
+        self.assertEqual(self.secs("a las 7 y media de la mañana"), 13 * 3600 + 1800)
+        self.assertEqual(self.secs("a las 8 menos cuarto de la tarde"), 3600 + 45 * 60)
+        self.assertEqual(self.secs("a las 20:15"), 2 * 3600 + 900)
+
+    def test_rule_sets_an_alarm_with_its_text(self):
+        intent = asistente.interpret("pon una alarma a las 7 y media de la mañana para el gimnasio", {})
+        self.assertEqual(intent["do"], "remind")
+        self.assertEqual(intent["text"], "el gimnasio")
+
+    def test_brain_alarm_by_clock(self):
+        intent = cerebro.to_intent("recordatorio", {"hora": "07:30", "segundos": None, "texto": "Alarma"}, {})
+        self.assertGreater(intent["seconds"], 0)
+        self.assertLessEqual(intent["seconds"], 86400)
+        with self.assertRaises(ValueError):
+            cerebro.to_intent("recordatorio", {"hora": None, "segundos": None, "texto": "x"}, {})
+
+
+class PrivateModeTest(unittest.TestCase):
+    def test_voice_can_enter_private_mode(self):
+        for said in ("modo privado", "Jarvis, deja de escucharme", "no me escuches"):
+            self.assertEqual(asistente.interpret(said, {}), {"do": "private", "on": True}, said)
+        self.assertEqual(asistente.interpret("quita el modo privado", {}), {"do": "private", "on": False})
+        self.assertEqual(cerebro.to_intent("modo_privado", {"silenciar": True}, {}), {"do": "private", "on": True})
+
+
+class WebTest(unittest.TestCase):
+    def test_known_sites_and_addresses(self):
+        self.assertEqual(ventanas.web_url("Netflix"), "https://www.netflix.com")
+        self.assertEqual(ventanas.web_url("mi correo"), "https://mail.google.com")
+        self.assertEqual(ventanas.web_url("marca.com"), "https://marca.com")
+        self.assertEqual(ventanas.web_url("marca punto com"), "https://marca.com")
+        self.assertEqual(ventanas.web_url("https://mail.google.com"), "https://mail.google.com")
+
+    def test_unknown_site_goes_to_first_result(self):
+        self.assertTrue(ventanas.web_url("la web del Real Madrid").startswith("https://duckduckgo.com/?q=%21ducky"))
+
+    def test_rules(self):
+        self.assertEqual(asistente.interpret("abre Netflix", {}), {"do": "web", "site": "netflix"})
+        self.assertEqual(asistente.interpret("ábreme marca.com", {})["site"], "marca.com")
+        self.assertEqual(cerebro.to_intent("abrir_web", {"consulta": "twitch.tv"}, {}), {"do": "web", "site": "twitch.tv"})
+
+
+class WindowTest(unittest.TestCase):
+    WINDOWS = [(1, "YouTube - Google Chrome", "chrome"), (2, "Gmail - Google Chrome", "chrome"),
+               (3, "#general | Discord", "Discord"), (4, "Documento1 - Word", "WINWORD"),
+               (5, "Descargas", "explorer"), (6, "Configuración", "ApplicationFrameHost"),
+               (7, "WhatsApp", "WhatsApp.Root")]
+
+    def test_matches_by_process_then_title(self):
+        self.assertEqual(ventanas.match_windows("Chrome", self.WINDOWS), [1, 2])
+        self.assertEqual(ventanas.match_windows("el Discord", self.WINDOWS), [3])
+        self.assertEqual(ventanas.match_windows("Word", self.WINDOWS), [4])
+        self.assertEqual(ventanas.match_windows("explorador de archivos", self.WINDOWS), [5])
+        self.assertEqual(ventanas.match_windows("la configuración", self.WINDOWS), [6])
+        self.assertEqual(ventanas.match_windows("WhatsApp", self.WINDOWS), [7])
+        self.assertEqual(ventanas.match_windows("Spotify", self.WINDOWS), [])
+        self.assertEqual(ventanas.match_windows("", self.WINDOWS), [])
+
+    def test_rules(self):
+        self.assertEqual(asistente.interpret("minimiza todo", {}), {"do": "window", "action": "minimizar_todo"})
+        self.assertEqual(asistente.interpret("cierra Chrome", {}), {"do": "window", "action": "cerrar", "name": "chrome"})
+        self.assertEqual(asistente.interpret("cierra el micro", {})["do"], "mic")
+
+    def test_brain_tool(self):
+        self.assertIn("ventana", cerebro.build_schema({})["properties"]["acciones"]["items"]["properties"]
+                      ["herramienta"]["enum"])
+        self.assertEqual(cerebro.to_intent("ventana", {"accion": "cerrar", "nombre": "Discord"}, {}),
+                         {"do": "window", "action": "cerrar", "name": "Discord"})
+
+
+if __name__ == "__main__":
+    unittest.main()

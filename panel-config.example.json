@@ -253,5 +253,6 @@
   "allowed_ips": [
     "192.168.1.X"
   ],
-  "voice": true
+  "voice": true,
+  "avisar_correo": true
 }

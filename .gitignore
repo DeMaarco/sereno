@@ -6,3 +6,5 @@ __pycache__/
 *.pyc
 tests/harness/shots/
 *.wav
+# Pruebas locales y correos reales del clasificador (datos personales).
+.local/
