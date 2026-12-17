@@ -9,6 +9,8 @@ mientras juegas, para dejarle la GPU al juego.
 El nombre viene del sereno, que vigilaba el barrio por la noche, guardaba las llaves y cantaba la hora y el tiempo. Se le
 llama diciendo «Jarvis».
 
+<p align="center"><img src="docs/panel.png" width="820" alt="Panel de Sereno: música, estado del PC y gráficas en tiempo real"></p>
+
 ## Qué hace
 
 - **Briefing de buenos días:** el tiempo, la agenda de hoy por horas, lo que se quedó pendiente ayer y el correo importante.
@@ -53,6 +55,16 @@ También se mide cuántos FPS le quita a un juego tener el asistente encendido. 
 python -m unittest discover -s tests
 ```
 
+## El panel
+
+El panel se abre en el navegador del PC, o en una tablet o un móvil de tu red, y tiene cinco pestañas: música, audio,
+juegos, atajos y sistema. A la izquierda va siempre el estado del PC: CPU, RAM, GPU, red y temperaturas. El botón
+redondo de arriba abre el asistente, para escribirle o hablarle.
+
+| Sistema | Asistente |
+| --- | --- |
+| <img src="docs/panel-sistema.png" width="400" alt="Pestaña sistema"> | <img src="docs/panel-asistente.png" width="400" alt="Asistente"> |
+
 ## Requisitos
 
 - Windows 10 u 11.
@@ -60,7 +72,24 @@ python -m unittest discover -s tests
 - Una GPU NVIDIA con unos 6 GB de VRAM libres para el modelo local. Sin GPU funciona, pero más lento.
 - Un micrófono. Con cascos va mejor, porque no oye su propia voz.
 
-## Instalación
+## Instalación automática
+
+Descarga el repo y haz doble clic en **`instalar.bat`**. El instalador:
+
+1. instala Python 3.12 si no lo tienes (con `winget`) y las dependencias;
+2. instala Ollama y descarga el modelo `qwen3.5:9b`, unos 6 GB;
+3. descarga los modelos de voz: Vosk para la palabra de activación y Kokoro para la voz;
+4. crea `panel-config.json` con un PIN aleatorio y te pregunta tu ciudad.
+
+Puedes repetirlo las veces que quieras: lo que ya está instalado se lo salta. Para usar otro modelo, lánzalo desde una consola
+con la variable `SERENO_MODELO`: `set SERENO_MODELO=qwen3:8b && instalar.bat`.
+
+Cuando termine, arranca con `Iniciar panel.bat` y abre `http://localhost:8800`.
+
+## Instalación a mano
+
+Si prefieres hacerlo paso a paso:
+
 
 1. **Clona el repo e instala las dependencias:**
 
