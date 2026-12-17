@@ -17,6 +17,16 @@ class SentencesTest(unittest.TestCase):
         self.assertEqual(jarvis.sentences("Volumen al 70%."), ["Volumen al 70%."])
         self.assertEqual(jarvis.sentences("  "), [])
 
+    def test_long_sentences_split_at_commas(self):
+        # Kokoro makes ~55 characters/s and reads ~16: a long second sentence left 1.4 s of silence after a short first.
+        long = ("Hoy tienes dentista a las cinco de la tarde y dos correos importantes, uno de una empresa que te ha "
+                "contestado sobre la oferta, y otro del banco.")
+        parts = jarvis.sentences("Buenos días. " + long)
+        self.assertEqual(parts[0], "Buenos días.")
+        self.assertEqual(" ".join(parts[1:]), long)
+        self.assertTrue(all(len(p) <= 80 for p in parts), parts)
+        self.assertEqual(jarvis.sentences("Vale, hecho."), ["Vale, hecho."])
+
 
 class StreamTest(unittest.TestCase):
     """The PC voice starts on the first sentence while the rest is still being made."""

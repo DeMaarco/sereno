@@ -378,8 +378,21 @@ class Listener:
             pass
 
 
-def sentences(text):
-    return [p for p in re.split(r"(?<=[.!?…])\s+", text.strip()) if p]
+def sentences(text, limit=80):
+    """Pieces to speak one after another. Long sentences are cut at commas: Kokoro makes ~55 characters/s, so a piece
+    must be short to be ready before the one playing ends."""
+    out = []
+    for sentence in re.split(r"(?<=[.!?…])\s+", text.strip()):
+        piece = ""
+        for chunk in re.split(r"(?<=,)\s+", sentence) if len(sentence) > limit else [sentence]:
+            if piece and len(piece) + 1 + len(chunk) > limit:
+                out.append(piece)
+                piece = chunk
+            else:
+                piece = (piece + " " + chunk).strip()
+        if piece:
+            out.append(piece)
+    return out
 
 
 class Speaker:
