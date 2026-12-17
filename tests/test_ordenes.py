@@ -44,6 +44,16 @@ class ClockTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             cerebro.to_intent("recordatorio", {"hora": None, "segundos": None, "texto": "x"}, {})
 
+    def test_wake_up_alarm_without_period_is_in_the_morning(self):
+        self.assertEqual(self.secs("alarma a las 7 y media para despertarme"), 13 * 3600 + 1800)
+
+    def test_brain_wake_up_alarm_is_in_the_morning(self):
+        args = {"hora": "07:30", "segundos": None, "texto": "Alarma"}
+        intent = cerebro.to_intent("recordatorio", args, {"order": "despiértame a las 7 y media"}, now=EVENING)
+        self.assertEqual(intent["seconds"], 13 * 3600 + 1800)
+        intent = cerebro.to_intent("recordatorio", args, {"order": "alarma a las 7 y media"}, now=EVENING)
+        self.assertEqual(intent["seconds"], 5400)
+
 
 class YesTest(unittest.TestCase):
     def test_only_a_real_yes_confirms(self):

@@ -72,9 +72,11 @@ def seconds_in(text):
     return n
 
 
-def clock_seconds(text, now):
+def clock_seconds(text, now, wake=False):
     """Seconds from now (a datetime) to a clock time said in normalized text ("a las 7 y media de la tarde").
-    Without "de la mañana/tarde/noche", "a las 7" means the next 7 o'clock, morning or evening."""
+    Without "de la mañana/tarde/noche", "a las 7" means the next 7 o'clock, morning or evening,
+    except for a wake-up alarm, which is always in the morning."""
+    wake = wake or re.search(r"\bdesp(ie|e)rt", text)
     m = re.search(r"\ba las (\d{1,2})(?:[ :](\d{2})\b| y (media|cuarto)| menos (cuarto))?"
                   r"(?: de la (manana|madrugada|tarde|noche))?", text)
     if not m:
@@ -93,7 +95,7 @@ def clock_seconds(text, now):
         h = 0
     target = now.replace(hour=h % 24, minute=minute, second=0, microsecond=0)
     candidates = [target]
-    if not period and h < 12:
+    if not period and h < 12 and not wake:
         candidates.append(target.replace(hour=h + 12))
     best = None
     for c in candidates:

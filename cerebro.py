@@ -201,7 +201,7 @@ def build_system(ctx, local=False):
     return SYSTEM % "\n".join(extra)
 
 
-def to_intent(name, args, ctx):
+def to_intent(name, args, ctx, now=None):
     """Maps a tool call to the same intent dicts the rule-based assistant produces, so execute() handles both."""
     if name == "volumen_general":
         # Small models fill silenciar=false next to a new level; that must not turn "baja el volumen" into "unmute".
@@ -226,8 +226,10 @@ def to_intent(name, args, ctx):
         text = (args.get("texto") or "Se acabó el tiempo")[:120]
         hora = re.match(r"^\s*(\d{1,2})[:.h ]?(\d{2})?\s*$", args.get("hora") or "")
         if hora:
+            # The model drops "de la mañana" from "07:30"; only the spoken order says it is to wake up.
+            wake = re.search(r"\bdesp(ie|e)rt", asistente.norm("%s %s" % (ctx.get("order") or "", text)))
             secs = asistente.clock_seconds("a las %s %s" % (hora.group(1), hora.group(2) or "00"),
-                                           datetime.datetime.now())
+                                           now or datetime.datetime.now(), wake=bool(wake))
             if secs:
                 return {"do": "remind", "seconds": secs, "text": text}
         if not args.get("segundos"):
@@ -487,7 +489,7 @@ class Brain:
                     self.history = []
                     self.forgot = True
                 return ("", False) if gone else ("No tenía nada guardado sobre eso.", True)
-            intents = to_intent(name, args, ctx)
+            intents = to_intent(name, args, dict(ctx, order=self.order))
             outputs = []
             for intent in intents if isinstance(intents, list) else [intents]:
                 if intent.get("do") == "goodnight" and intent.get("shutdown"):
