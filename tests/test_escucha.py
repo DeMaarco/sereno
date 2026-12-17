@@ -89,9 +89,9 @@ class WakeCheckTest(unittest.TestCase):
 
     def test_wake_spellings(self):
         match = jarvis.wake_pattern("jarvis").search
-        for word in ("Jarvis", "jarvis", "Yarvis", "Harvis", "Charvis", "Jarbis", "Jervis", "Járvis", "Harvies", "Jarvies"):
+        for word in ("Jarvis", "jarvis", "Yarvis", "Harvis", "Charvis", "Jarbis", "Jervis", "Járvis", "Harvies", "Jarvies", "Carvis", "Karvis"):
             self.assertTrue(match("oye %s pon" % word), word)
-        for text in ("la", "Travis", "Davis", "harvest", "jardín", "chaval"):
+        for text in ("la", "Travis", "Davis", "harvest", "jardín", "chaval", "cervezas", "carbón", "Kevin"):
             self.assertFalse(match(text), text)
         self.assertTrue(jarvis.wake_pattern("viernes").search("Viernes, pon música"))
 

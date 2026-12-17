@@ -234,8 +234,8 @@ class Early:
 BARGE_CHUNKS = 4
 
 
-# How Whisper may spell "Jarvis" in Spanish: Jarvis, Yarvis, Harvis, Charvis, Jarbis, Jervis...
-JARVIS_LIKE = r"(?:j|y|ll|h|ch|sh|g|dj)[aáeé]r{0,2}[vb][ií]e?s?"
+# How Whisper may spell "Jarvis" in Spanish: Jarvis, Yarvis, Harvis, Charvis, Carvis, Jarbis, Jervis...
+JARVIS_LIKE = r"(?:j|y|ll|h|ch|sh|g|dj|c|k)[aáeé]r{0,2}[vb][ií]e?s?"
 
 
 def wake_pattern(wake_word):
