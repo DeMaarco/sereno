@@ -298,3 +298,24 @@ class BareNumberIsMinutesTest(unittest.TestCase):
         self.assertEqual(self.remind(1200, "mejor en 20")[0]["segundos"], 1200)
         self.assertEqual(self.remind(7200, "en 2 horas")[0]["segundos"], 7200)
         self.assertEqual(self.remind(90, "en 90 seg")[0]["segundos"], 90)
+
+
+class StopWordTest(unittest.TestCase):
+    """Idea from Freefall (is_stop): a whole order that only says stop stops, without the model. qwen took "basta" for
+    buenas_noches 1 in 3 and "cállate" for private mode 3 in 3; "vale, para ya" confirmed what was pending."""
+
+    def test_stop_orders_only_hush(self):
+        for said in ("basta", "¡Basta ya, Jarvis!", "cállate", "calla", "cállate ya", "ya vale", "deja de hablar"):
+            with self.subTest(said):
+                self.assertEqual(asistente.quick(said, {}), {"do": "hush"})
+
+    def test_orders_with_more_still_go_on(self):
+        for said in ("para la música", "pausa", "para el temporizador", "basta de música, pon noticias", "calla el micro"):
+            with self.subTest(said):
+                self.assertNotEqual(asistente.quick(said, {}), {"do": "hush"})
+
+    def test_a_stop_is_not_a_yes(self):
+        for said in ("vale, para ya", "vale para", "basta", "cállate"):
+            with self.subTest(said):
+                self.assertFalse(cerebro.is_yes(said))
+        self.assertTrue(cerebro.is_yes("vale"))

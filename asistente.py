@@ -171,9 +171,18 @@ QUICK = re.compile(r"^(?:"
                    r")$")
 
 
+# A whole order that only says stop (idea from Freefall's is_stop). The wake word already cut the reply; the model
+# used to read these as something to do: "basta" as goodnight, "cállate" as private mode. Not "para": with music on
+# it most likely means the music, so it stays with the model.
+STOP = re.compile(r"^(?:(?:basta|calla|callate|deja de hablar)(?: ya)?|ya vale)(?: jarvis)?$")
+
+
 def quick(raw, ctx):
     """The intent for an order clear enough to run without asking the model, else None."""
-    if not QUICK.match(clean(raw)):
+    text = clean(raw)
+    if STOP.match(text):
+        return {"do": "hush"}
+    if not QUICK.match(text):
         return None
     intent = interpret(raw, ctx)
     return intent if intent.get("do") else None

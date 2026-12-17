@@ -375,11 +375,11 @@ QUESTION = re.compile(r"^\W*(qu[eé]|c[oó]mo|cu[aá]l(es)?|cu[aá]nto|qui[eé]n
 
 
 YES = re.compile(r"^\W*(s[ií]|vale|venga|dale|claro|ok|okay|adelante|hazlo|confirmo|de acuerdo|perfecto)\b", re.I)
-NO = re.compile(r"\b(no|nunca|espera|cancela|anula|d[eé]jalo|olv[ií]dalo|quieto)\b|^\W*para\b", re.I)
+NO = re.compile(r"\b(no|nunca|espera|cancela|anula|d[eé]jalo|olv[ií]dalo|quieto|basta|c[aá]llate|calla)\b|^\W*para\b", re.I)
 
 
 # After a yes, only a no aimed at the action takes it back: "sí, no te preocupes" is still a yes.
-TAKE_BACK = re.compile(r"\bno (lo |la |le )?(hagas|apagues|borres|sigas)\b|\bmejor no\b", re.I)
+TAKE_BACK = re.compile(r"\bno (lo |la |le )?(hagas|apagues|borres|sigas)\b|\bmejor no\b|^\W*vale\W+para\W*(ya)?\W*$", re.I)
 
 
 GOODNIGHT = re.compile(r"buenas noches|dormir|acuest|acostar|a la cama|hasta manana")

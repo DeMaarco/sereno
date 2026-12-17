@@ -1260,6 +1260,11 @@ def execute(intent):
         say = notificaciones.spoken_summary(notificaciones.read())
     elif do in ("mail", "applications"):
         say = mail_say(do)
+    elif do == "hush":
+        # The wake word already cut the reply; what was waiting for a yes is dropped too, and nothing is said.
+        VOICE._cut("callado por voz")
+        PENDING.update(token=None, intent=None)
+        return {"reply": "", "ok": True}
     elif do == "private":
         VOICE.set_private(intent["on"])
         say = ("Modo privado: micrófono apagado y no escucho nada. Para volver, toca el candado del panel."
@@ -1802,7 +1807,7 @@ class Voice:
         reply = result.get("reply", "")
         self._log("oído=%s | elegido=%s | respuesta=%s" % (" / ".join(texts), text, reply))
         thought = time.time()
-        voice = self.say(reply)
+        voice = self.say(reply) if reply else {}
         self._log("tiempos: whisper %.1f s, cerebro y acción %.1f s, voz %.1f s" % (
             self.stt_secs, thought - started, time.time() - thought))
         # The phone polls every second and then fetches the audio; without the PC voice it reads ~14 characters/s.
@@ -1813,7 +1818,8 @@ class Voice:
             self.event = dict({"id": self.seq, "heard": text, "reply": reply, "confirm": result.get("confirm"),
                                "cancel": result.get("cancel"), "at": time.time()}, **voice)
             self.speak_until = time.time() + speaking
-            if self.conversing():
+            # Nothing said ("cállate"): the conversation ends there instead of listening for a next turn.
+            if self.conversing() and reply:
                 self.conv_until = time.time() + speaking + 10
                 self.listener.listen_now(speaking, 6, followup=True)
 

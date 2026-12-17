@@ -137,3 +137,11 @@ class BargeServerTest(unittest.TestCase):
         self.voice._barge()
         self.assertEqual(self.voice.hush, hush + 1)
         self.assertEqual(self.voice.speak_until, 0.0)
+
+
+class HushTest(unittest.TestCase):
+    def test_hush_drops_the_pending_confirmation_and_says_nothing(self):
+        server.PENDING.update(token="t", intent={"do": "shutdown_in", "seconds": 1800}, until=time.time() + 60)
+        self.assertEqual(server.execute({"do": "hush"})["reply"], "")
+        self.assertIsNone(server.PENDING["intent"])
+        self.assertEqual(server.confirm_pending(), "No hay nada pendiente de confirmar.")
