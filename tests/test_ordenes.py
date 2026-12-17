@@ -206,3 +206,78 @@ class SchemaTest(unittest.TestCase):
         ctx = {"apps": [{"app": "poe.exe", "name": "Path of Exile 2"}, {"app": "poe.exe", "name": "Path of Exile 2"},
                         {"app": "discord.exe", "name": "Discord"}]}
         self.assertEqual(cerebro._choices(ctx)["app"], ["Path of Exile 2", "Discord"])
+
+
+class ShutdownNotGoodnightTest(unittest.TestCase):
+    """qwen picked buenas_noches for "apaga el pc en media hora" 2 of 3 times: the music paused and Jarvis said goodbye."""
+
+    def intent(self, order, seconds):
+        return cerebro.to_intent("buenas_noches", {"segundos": seconds}, {"order": order})
+
+    def test_a_timed_shutdown_is_just_a_shutdown(self):
+        self.assertEqual(self.intent("apaga el pc en media hora", 1800), {"do": "shutdown_in", "seconds": 1800})
+        self.assertEqual(self.intent("apágame el ordenador", None), {"do": "shutdown_in", "seconds": 15})
+
+    def test_going_to_bed_is_still_goodnight(self):
+        for order in ("buenas noches jarvis", "me voy a dormir, apaga en una hora", "me acuesto ya"):
+            with self.subTest(order):
+                self.assertEqual(self.intent(order, None)["do"], "goodnight")
+
+
+class SmallTalkTest(unittest.TestCase):
+    """ "hola jarvis" or "jajaja qué bueno" came back as a volume change ~2 times in 10."""
+    VOLUME = [{"herramienta": "volumen_general", "nivel": 40}]
+
+    def test_small_talk_drops_actions(self):
+        for order in ("hola jarvis", "gracias", "muchas gracias jarvis", "jajaja qué bueno", "Jajajaja", "¡Qué bueno!",
+                      "hasta luego", "genial, gracias"):
+            with self.subTest(order):
+                self.assertEqual(cerebro.fix_order(self.VOLUME, order), [])
+
+    def test_orders_and_answers_keep_them(self):
+        confirm = [{"herramienta": "confirmar_pendiente"}]
+        for order, actions in (("sube el volumen", self.VOLUME), ("vale", confirm), ("ok", confirm), ("sí", confirm),
+                               ("gracias, y sube el volumen", self.VOLUME)):
+            with self.subTest(order):
+                self.assertEqual(cerebro.fix_order(actions, order), actions)
+
+
+class DontShutDownTest(unittest.TestCase):
+    """qwen answered "no apagues el ordenador todavía" with confirmar_pendiente 3 of 3 and, on the next run, with
+    buenas_noches 3 of 3: either way the panel ended up asking to shut down."""
+
+    def test_any_shutdown_becomes_cancel(self):
+        cancel = [{"herramienta": "boton_panel", "id": "cancelshutdown"}]
+        for tool in ("buenas_noches", "apagar_en", "confirmar_pendiente"):
+            for order in ("no apagues el ordenador todavía", "No, no lo apagues", "espera, no quiero que apagues"):
+                with self.subTest(tool=tool, order=order):
+                    self.assertEqual(cerebro.fix_order([{"herramienta": tool, "segundos": 1800}], order), cancel)
+
+    def test_other_actions_and_orders_are_kept(self):
+        music = [{"herramienta": "musica", "accion": "pausar"}]
+        self.assertEqual(cerebro.fix_order(music, "no apagues el ordenador y pausa la música"), music)
+        off = [{"herramienta": "apagar_en", "segundos": 1800}]
+        self.assertEqual(cerebro.fix_order(off, "apaga el pc en media hora"), off)
+
+
+class DontShutDownRemindersTest(unittest.TestCase):
+    def test_reminders_are_not_cancelled_unless_named(self):
+        cancel = [{"herramienta": "boton_panel", "id": "cancelshutdown"}]
+        rem = [{"herramienta": "cancelar_recordatorios"}]
+        self.assertEqual(cerebro.fix_order(rem, "no apagues el ordenador todavía"), cancel)
+        self.assertEqual(cerebro.fix_order(rem, "no apagues el pc pero borra las alarmas"), rem)
+
+
+class NeedsInternetTest(unittest.TestCase):
+    """qwen sometimes says it has to look something up and calls nothing, or says nothing at all; Claude takes those."""
+
+    def test_says_it_must_search_or_says_nothing(self):
+        for reply in ("Para saber quién ganó el partido del Betis de ayer, necesito buscar esa información.",
+                      "Buscando la información sobre el resultado.", "Tendría que consultarlo en internet.", "", "  "):
+            with self.subTest(reply):
+                self.assertTrue(cerebro.needs_internet({"respuesta": reply, "acciones": []}))
+
+    def test_an_answer_or_an_action_stays_local(self):
+        self.assertFalse(cerebro.needs_internet({"respuesta": "¡Hola! ¿En qué te ayudo?", "acciones": []}))
+        self.assertFalse(cerebro.needs_internet({"respuesta": "Buscando en YouTube.",
+                                                 "acciones": [{"herramienta": "poner_video"}]}))

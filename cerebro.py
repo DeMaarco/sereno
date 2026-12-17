@@ -177,6 +177,43 @@ def build_schema_local(ctx):
 EMPTY_OK = {"microfono", "modo_privado", "buenas_noches", "tiempo", "correo"}
 
 
+# Words of pure small talk. Not "vale", "ok" or "sí" (they answer a confirmation), nor "noches" or "días" (routines).
+SMALL_TALK = {"hola", "hey", "buenas", "tardes", "gracias", "muchas", "jarvis", "que", "bueno", "buena", "genial",
+              "guay", "crack", "de", "nada", "adios", "hasta", "luego", "eres", "el", "mejor", "tio"}
+
+
+SHUTDOWN_TOOLS = {"buenas_noches", "apagar_en", "confirmar_pendiente"}
+
+
+def is_small_talk(order):
+    words = asistente.norm(order or "").split()
+    return bool(words) and all(w in SMALL_TALK or re.fullmatch(r"(?:j[aei]){2,}j?", w) for w in words)
+
+
+def fix_order(actions, order):
+    """What the model gets wrong whatever the prompt says, checked against the order itself: "hola jarvis" or "jajaja
+    qué bueno" still came back as a volume change ~2 in 10, and "no apagues el ordenador" as a shutdown."""
+    if is_small_talk(order):
+        return []
+    text = asistente.norm(order or "")
+    if re.search(r"\bno\b.*\bapag", text):
+        cancel = {"herramienta": "boton_panel", "id": "cancelshutdown"}
+        # It also picked cancelar_recordatorios 1 time in 3, which wiped the reminders.
+        wrong = SHUTDOWN_TOOLS | (set() if re.search(r"recordatorio|alarma|temporizador|aviso", text)
+                                  else {"cancelar_recordatorios"})
+        return [cancel if a.get("herramienta") in wrong else a for a in actions]
+    return actions
+
+
+def needs_internet(out):
+    """The local model meant to look it up but called nothing ("necesito buscar esa información"), or said nothing at
+    all: either way the user would get no answer, so Claude takes it."""
+    if out.get("acciones"):
+        return False
+    reply = (out.get("respuesta") or "").strip()
+    return not reply or bool(re.search(r"\b(buscar|buscando|consultar(lo)?|internet)\b", reply, re.I))
+
+
 def drop_empty(actions):
     """The local model sometimes tacks argument-less actions onto small talk ("hola" -> volumen_general with every
     field null, which would raise the volume by 10). An action whose tool needs data and got none is noise."""
@@ -311,6 +348,10 @@ def to_intent(name, args, ctx, now=None):
         game = next(g for g in ctx["games"] if g["name"] == args["juego"])
         return {"do": "game", "appid": game["appid"]}
     if name == "buenas_noches":
+        # qwen picks the bedtime routine for "apaga el pc en media hora" 2 times in 3: it paused the music and said
+        # goodbye. With no word about going to bed it is a plain shutdown, which asks first all the same.
+        if ctx.get("order") and not GOODNIGHT.search(asistente.norm(ctx["order"])):
+            return {"do": "shutdown_in", "seconds": args.get("segundos") or 15}
         return {"do": "goodnight", "say": "", "shutdown": max(15, args.get("segundos") or 15)}
     if name in FILE_TOOLS:
         return {"do": "files", "op": name, "ruta": args.get("ruta"), "destino": args.get("destino"),
@@ -334,6 +375,9 @@ NO = re.compile(r"\b(no|nunca|espera|cancela|anula|d[eé]jalo|olv[ií]dalo|quiet
 
 # After a yes, only a no aimed at the action takes it back: "sí, no te preocupes" is still a yes.
 TAKE_BACK = re.compile(r"\bno (lo |la |le )?(hagas|apagues|borres|sigas)\b|\bmejor no\b", re.I)
+
+
+GOODNIGHT = re.compile(r"buenas noches|dormir|acuest|acostar|a la cama|hasta manana")
 
 
 def is_yes(text):
@@ -426,7 +470,7 @@ class Brain:
             try:
                 data = self._call_local(build_system(ctx, local=True), build_schema_local(ctx), prompt)
                 tools = [a.get("herramienta") for a in data["structured_output"].get("acciones") or []]
-                if "consultar_internet" not in tools:
+                if "consultar_internet" not in tools and not needs_internet(data["structured_output"]):
                     return data, "local"
                 self.log("local: necesita internet, paso a Claude")
             except Exception as exc:
@@ -471,6 +515,10 @@ class Brain:
                 self.log("claude: %s" % exc)
                 return None
             out = data["structured_output"]
+            fixed = fix_order(out.get("acciones") or [], text)
+            if fixed and fixed != (out.get("acciones") or []):
+                out["respuesta"] = ""  # it spoke about the shutdown it was going to ask for; the cancel speaks for itself
+            out["acciones"] = fixed
             pending, spoken, done, failures = {}, [], [], []
             for args in out.get("acciones") or []:
                 name = args.get("herramienta")
