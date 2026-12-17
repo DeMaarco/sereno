@@ -154,12 +154,34 @@ def drop_articles(text):
     return re.sub(r"^(el|la|los|las|a|al|en|de|del|un|una)\s+", "", text).strip()
 
 
+def clean(raw):
+    text = numbers_to_digits(norm(raw))
+    text = re.sub(r"^(oye|hey|eh|por favor|porfa)\s+", "", text)
+    return re.sub(r"\s+(por favor|porfa|porfavor)$", "", text)
+
+
+# Whole sentences only: a keyword search would turn "se me bloquea el juego" into locking the PC.
+QUICK = re.compile(r"^(?:"
+                   r"(?:sube|baja) el volumen|(?:pon el )?volumen al? \d{1,3}(?: por ciento)?|"
+                   r"(?:pausa|para|quita) la musica|pausa|(?:pon|reanuda) la musica|"
+                   r"(?:siguiente|pasa la|salta la)(?: cancion)?|(?:la )?cancion anterior|"
+                   r"(?:silencia|mutea|apaga|activa|enciende) el micro(?:fono)?|"
+                   r"que hora es|que dia es(?: hoy)?|cancela el apagado|bloquea el (?:pc|ordenador)"
+                   r")$")
+
+
+def quick(raw, ctx):
+    """The intent for an order clear enough to run without asking the model, else None."""
+    if not QUICK.match(clean(raw)):
+        return None
+    intent = interpret(raw, ctx)
+    return intent if intent.get("do") else None
+
+
 def interpret(raw, ctx):
     """ctx: games [{appid, name}], apps [{app, name}] (audio sessions), devices [{id, name}], actions [{id, label}]."""
     original = raw.strip()
-    text = numbers_to_digits(norm(raw))
-    text = re.sub(r"^(oye|hey|eh|por favor|porfa)\s+", "", text)
-    text = re.sub(r"\s+(por favor|porfa|porfavor)$", "", text)
+    text = clean(raw)
     if not text:
         return {"say": "No te he oído. Prueba otra vez."}
 

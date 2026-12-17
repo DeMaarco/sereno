@@ -431,6 +431,14 @@ class Brain:
                 self.log("local: %s, paso a Claude" % exc)
         return self._call(build_system(ctx), build_schema(ctx), prompt), "claude"
 
+    def note(self, said, reply):
+        """An order the rules handled without the model; kept so "más" right after still has its context."""
+        with self.lock:
+            if time.time() - self.last > HISTORY_TTL:
+                self.history = []
+            self.history = (self.history + [("Usuario", said), ("Jarvis", reply)])[-12:]
+            self.last = time.time()
+
     def ask(self, text, ctx, situation):
         """Returns {"reply", "ok", "confirm"?} or None when Claude can't be used right now."""
         with self.lock:

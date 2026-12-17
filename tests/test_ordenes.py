@@ -1,6 +1,7 @@
 import datetime
 import os
 import sys
+import threading
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -134,3 +135,51 @@ class WindowTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class QuickTest(unittest.TestCase):
+    """Short, unambiguous orders skip the model: about a second less, and nothing for qwen to get wrong."""
+    CTX = {"devices": [{"id": "1", "label": "Altavoces"}, {"id": "2", "label": "Auriculares"}],
+           "apps": [{"app": "spotify.exe", "name": "Spotify"}]}
+
+    def test_clear_orders_go_straight_to_the_rules(self):
+        cases = {
+            "Sube el volumen": ("volume", "delta", 10),
+            "baja el volumen": ("volume", "delta", -10),
+            "pon el volumen al 30": ("volume", "level", 30),
+            "volumen al veinte": ("volume", "level", 20),
+            "pausa la música": ("media", "play", False),
+            "pon la música": ("media", "play", True),
+            "siguiente canción": ("action", "id", "next"),
+            "silencia el micro": ("mic", "on", True),
+            "activa el micrófono": ("mic", "on", False),
+            "¿Qué hora es?": ("time", None, None),
+            "qué día es hoy": ("date", None, None),
+            "cancela el apagado": ("action", "id", "cancelshutdown"),
+            "oye, bloquea el pc por favor": ("action", "id", "lock"),
+        }
+        for text, (do, key, value) in cases.items():
+            with self.subTest(text=text):
+                intent = asistente.quick(text, self.CTX)
+                self.assertIsNotNone(intent)
+                self.assertEqual(intent["do"], do)
+                if key:
+                    self.assertEqual(intent[key], value)
+
+    def test_anything_else_is_left_to_the_model(self):
+        for text in ["sube el bolumen un poquito", "baja el volumen y pausa la música", "baja un poco el Spotify",
+                     "no apagues el ordenador todavía", "más", "se me bloquea el juego", "para",
+                     "recuérdame en 10 minutos sacar la pizza", "silencia el micro de Discord", "pon el último vídeo de Ibai",
+                     "apaga el pc", "qué hora es en Tokio"]:
+            with self.subTest(text=text):
+                self.assertIsNone(asistente.quick(text, self.CTX))
+
+
+class BrainNoteTest(unittest.TestCase):
+    def test_a_quick_order_is_kept_for_the_follow_up(self):
+        brain = cerebro.Brain.__new__(cerebro.Brain)
+        brain.history, brain.last = [], 0.0
+        brain.lock = threading.Lock()
+        brain.note("sube el volumen", "Subo el volumen.")
+        self.assertEqual(brain.history, [("Usuario", "sube el volumen"), ("Jarvis", "Subo el volumen.")])
+        self.assertGreater(brain.last, 0)

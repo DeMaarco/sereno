@@ -1481,6 +1481,12 @@ def ask(text, token=""):
             return execute(intent)
         return {"reply": "Esa confirmación ha caducado. Pídemelo otra vez."}
     ctx = assistant_context()
+    intent = asistente.quick(text[:500], ctx)
+    if intent:
+        result = execute(intent)
+        if BRAIN:
+            BRAIN.note(text[:500], result.get("reply", ""))
+        return result
     if BRAIN and CONFIG.get("claude", True):
         result = BRAIN.ask(text[:500], ctx, situation())
         if result:
