@@ -43,13 +43,21 @@ equivoca de forma conocida, unas reglas le corrigen (por ejemplo, un rechazo le�
 
 ## Medido, no supuesto
 
-Un benchmark propio pasa 117 órdenes reales de voz por el modelo, tres veces cada una:
+Un benchmark propio pasa 39 órdenes reales de voz por el modelo, tres veces cada una, y da por buena una respuesta solo
+si acierta la herramienta y los datos (minutos, canción, carpeta…). Las órdenes que no pasan por el modelo, como «sube
+el volumen» o «qué hora es», no cuentan:
 
-| Modelo | Acierta la herramienta | Mediana | VRAM |
+| Modelo | Herramienta y datos | Mediana | VRAM |
 | --- | --- | --- | --- |
-| qwen3.5:9b | 95 % (111/117) | 1,07 s | 5,5 GB |
+| qwen3.5:9b | 100 % (117/117) | 1,13 s | 5,5 GB |
+| llama3.1:8b | 91 % (107/117) | 1,12 s | 5,5 GB |
+| gemma3:12b | 93 % (109/117) | 3,48 s | 7,5 GB |
 
-También se mide cuántos FPS le quita a un juego tener el asistente encendido. Además hay 154 tests unitarios:
+Desde que acabas de hablar hasta que la orden llega al cerebro pasan 1,4 s de mediana, frente a 2,2 s antes. La mejora
+viene de empezar a transcribir en la pausa final, sin esperar a que se cierre la grabación. Se midió con 8 órdenes de
+voz sintética y el PC en reposo. Con el PC ocupado, las cifras fueron 2,8 s frente a 3,7 s.
+
+También se mide cuántos FPS le quita a un juego tener el asistente encendido. Además hay 224 tests unitarios:
 
 ```
 python -m unittest discover -s tests
