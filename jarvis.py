@@ -152,6 +152,28 @@ def is_speech(segment):
     return segment.compression_ratio <= 2.4 and not HALLUCINATION.search(segment.text)
 
 
+class Vad:
+    """Silero, the voice detector faster-whisper already ships (Whisper runs it inside): is someone talking?"""
+    FRAME = 512  # 32 ms
+
+    def __init__(self):
+        from faster_whisper.vad import get_vad_model
+        self.model = get_vad_model()
+
+    def has_speech(self, pcm, frames=6):
+        """At least `frames` frames (6 is ~0.2 s) that Silero rates as speech."""
+        import numpy
+        audio = numpy.frombuffer(pcm, dtype=numpy.int16).astype(numpy.float32) / 32768.0
+        usable = len(audio) // self.FRAME * self.FRAME
+        if usable < self.FRAME * frames:
+            return False
+        return int((self.model(audio[:usable]) > 0.5).sum()) >= frames
+
+
+# 100 ms chunks of voice in a row that cut Jarvis off: long enough that a cough or a click doesn't.
+BARGE_CHUNKS = 4
+
+
 # How Whisper may spell "Jarvis" in Spanish: Jarvis, Yarvis, Harvis, Charvis, Jarbis, Jervis...
 JARVIS_LIKE = r"(?:j|y|ll|h|ch|sh|g|dj)[aáeé]r{0,2}[vb][ií]e?s?"
 
@@ -167,8 +189,10 @@ class Listener:
 
     def __init__(self, model_dir, on_wake, on_command, on_idle, wake_word="jarvis", enabled=lambda: True, debug_wav=None,
                  transcribe=None, wake_enabled=lambda: True, mic=lambda: None, on_reject=lambda text: None,
-                 before_wake=None):
+                 before_wake=None, vad=None, speaking=lambda: False, on_barge=lambda: None):
         self.model_dir, self.wake_word, self.debug_wav, self.audio = model_dir, wake_word, debug_wav, []
+        # speaking() is only true when Jarvis can't hear himself (headset): then talking over him cuts him off.
+        self.vad, self.speaking, self.on_barge, self.replay = vad, speaking, on_barge, b""
         self.transcribe, self.wake_enabled, self.mic = transcribe, wake_enabled, mic
         self.on_reject, self.wake_audio, self.wake_re = on_reject, b"", wake_pattern(wake_word)
         # Orders that may come before the wake word ("Buenos días, Jarvis"); anything else ending in it is ignored.
@@ -229,7 +253,7 @@ class Listener:
         wake = self._wake_recognizer(vosk, model)
         fed = 0
         recent = collections.deque()  # (byte offset in the wake stream, chunk) for the last few seconds
-        cmd, cmd_until = None, 0.0
+        cmd, cmd_until, voiced = None, 0.0, 0
         while self.enabled():
             data = mic.read()
             if cmd is not None and self.cancelled:
@@ -244,6 +268,10 @@ class Listener:
                     self.on_wake(armed[2])
                     cmd = self._command_recognizer(vosk, model)
                     cmd_until = time.time() + armed[1]
+                    if self.replay:
+                        replay, self.replay = self.replay + data, b""
+                        self.audio.append(replay)
+                        cmd.AcceptWaveform(replay)
                     continue
                 # While a reply is being spoken (armed, not yet due) the wake word still counts: it cuts Jarvis off.
                 if not self.wake_enabled():
@@ -252,6 +280,15 @@ class Listener:
                 fed += len(data)
                 while recent and recent[0][0] < fed - RATE * 2 * 8:
                     recent.popleft()
+                voiced = voiced + 1 if self.vad and self.speaking() and self.vad.has_speech(data, frames=2) else 0
+                if voiced >= BARGE_CHUNKS:
+                    voiced = 0
+                    self.on_barge()
+                    if self.armed:
+                        # The conversation's next turn opens now, starting with what was already said over him.
+                        self.armed = (time.time(), self.armed[1], self.armed[2])
+                        self.replay = b"".join(chunk for _, chunk in list(recent)[-(BARGE_CHUNKS + 2):])
+                        continue
                 if not wake.AcceptWaveform(data):
                     continue
                 words = json.loads(wake.Result()).get("result", [])
@@ -349,6 +386,12 @@ class Listener:
                 better = self.transcribe(self.wake_audio + b"".join(self.audio))
             except Exception:
                 better = ""
+            # Whisper hearing nothing used to mean "trust Vosk", which let noise or a video's "la" through as an order.
+            if self.wake_audio and not better and self.vad and not self.vad.has_speech(
+                    self.wake_audio + b"".join(self.audio)):
+                self.on_reject("(Silero no oye a nadie hablando)")
+                self.on_idle(True)
+                return True
             if self.wake_audio and better:
                 said = self.wake_re.search(better)
                 if not said:

@@ -122,6 +122,7 @@ Si prefieres hacerlo paso a paso:
    | `allowed_ips` | Las IP de la tablet o el móvil que pueden entrar. Si está vacía, nadie de fuera entra |
    | `local_model` | Otro modelo de Ollama, si no quieres `qwen3.5:9b` |
    | `wake_word` | La palabra para llamarlo (por defecto `jarvis`) |
+| `cortar_hablando` | Si hablarle mientras responde lo corta. Por defecto solo con cascos; `true` o `false` para forzarlo |
 
 5. **Arranca** con `Iniciar panel.bat` (o `python server.py`) y abre `http://localhost:8800`.
 
@@ -142,12 +143,17 @@ Si prefieres hacerlo paso a paso:
   `discorddeafen` de `panel-config.json`.
 - **Internet:** con el [Claude Code CLI](https://claude.com/claude-code) instalado y con la sesión iniciada, responde
   preguntas que necesitan internet y toma el relevo mientras juegas.
+- **Temperaturas:** Windows no las da sin ayuda. Abre [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)
+  y activa Options → Remote Web Server (puerto 8085). Mientras esté abierto, el panel muestra las de CPU y GPU.
+- **Claude Code u otros agentes (MCP):** `claude mcp add sereno -s user -- python C:\ruta\PanelEscritorio\mcp_sereno.py`.
+  Les da tres herramientas: `orden` (como si se lo dijeras), `estado` (cómo va el PC) y `decir` (lo dice en voz
+  alta). Necesita el panel en marcha. Lo que pide confirmación, como apagar, no se ejecuta desde un agente.
 - **Tablet o móvil:** permite su IP con `python server.py --permitir 192.168.1.50` y abre
   `http://IP-DEL-PC:8800` desde el dispositivo.
 
 ## Qué le puedes decir
 
-Empieza con «Jarvis» y después la orden.
+Empieza con «Jarvis» y después la orden. Si te está respondiendo y quieres cortarle, háblale sin más.
 
 | Para | Ejemplos |
 | --- | --- |
@@ -172,11 +178,12 @@ Cada orden sigue este camino:
 1. **Escuchar.** Vosk escucha todo el rato sin conexión, pero solo reconoce la palabra de activación. Al oírla, suena un
    aviso y empieza a grabar.
 2. **Transcribir.** faster-whisper pasa a texto lo que dices y comprueba que de verdad dijiste «Jarvis». Así evita que se
-   despierte con la tele.
+   despierte con la tele. Si no saca nada, Silero comprueba que haya alguien hablando y no solo ruido.
 3. **Decidir.** El cerebro manda la frase a qwen con la lista de herramientas, y qwen devuelve en JSON qué hacer y con
    qué datos. Si qwen no está disponible, decide con reglas; si hace falta internet, se lo pregunta a Claude.
-4. **Hacer y responder.** El panel ejecuta la acción y Kokoro dice la respuesta. Lo que preguntes desde la tablet sigue
-   el mismo camino.
+4. **Hacer y responder.** El panel ejecuta la acción y Kokoro dice la respuesta frase a frase: la primera suena mientras
+   prepara el resto. Las órdenes claras, como «sube el volumen» o «qué hora es», se saltan el modelo. Lo que preguntes
+   desde la tablet sigue el mismo camino.
 
 | Fichero | Qué hace |
 | --- | --- |
@@ -193,6 +200,7 @@ Cada orden sigue este camino:
 | `memoria.py` | Lo que le pides que recuerde, en SQLite |
 | `notificaciones.py` | Lee las notificaciones de Windows |
 | `ventanas.py`, `archivos.py`, `tiempo.py` | Ventanas, archivos y el tiempo (Open-Meteo, sin clave) |
+| `mcp_sereno.py` | Servidor MCP para que Claude Code u otros agentes usen Sereno |
 | `web/` | La página del panel y la de la tablet |
 
 ## Problemas frecuentes
@@ -205,6 +213,8 @@ Cada orden sigue este camino:
 | La tablet no entra | La consola muestra «Bloqueado: IP…». Permítela con `python server.py --permitir IP` |
 | El correo da error | IMAP activado en Gmail y una contraseña de aplicación, no la de tu cuenta |
 | La música sale en YouTube y no en Spotify | Spotify no está conectado en `/spotify`, o la cuenta no es Premium |
+| Se corta solo mientras habla | Suena por altavoces y el micrófono lo oye. Pon `"cortar_hablando": false` |
+| Las temperaturas salen vacías | LibreHardwareMonitor no está abierto o no tiene el servidor web activado |
 
 ## Privacidad
 

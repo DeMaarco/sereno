@@ -85,3 +85,55 @@ class StreamTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BargeServerTest(unittest.TestCase):
+    """Talking over Jarvis only cuts him when he can't hear himself: PC voice on a headset, or forced in the config."""
+
+    def setUp(self):
+        self.voice = server.Voice()
+        self.voice._log = lambda line: None
+        self.old = dict(server.CONFIG)
+        self.old_devices = server.output_devices
+        server.CONFIG.update(pc_voice=True)
+        server.CONFIG.pop("cortar_hablando", None)
+
+    def tearDown(self):
+        server.CONFIG.clear()
+        server.CONFIG.update(self.old)
+        server.output_devices = self.old_devices
+
+    def output(self, label):
+        server.output_devices = lambda: [{"label": "Altavoces", "default": False}, {"label": label, "default": True}]
+
+    def test_headset_or_speakers(self):
+        for label, can in (("HyperX Cloud Stinger Core", True), ("Auriculares (Realtek)", True),
+                           ("LG FHD", False), ("Altavoces (Realtek)", False)):
+            with self.subTest(label):
+                self.output(label)
+                self.voice.headset = self.voice._headset()
+                self.voice.speak_until = time.time() + 5
+                self.assertEqual(self.voice._can_be_cut(), can)
+
+    def test_config_forces_it_and_silence_means_no(self):
+        self.output("LG FHD")
+        self.voice.headset = self.voice._headset()
+        self.voice.speak_until = time.time() + 5
+        server.CONFIG["cortar_hablando"] = True
+        self.assertTrue(self.voice._can_be_cut())
+        server.CONFIG["cortar_hablando"] = False
+        self.voice.headset = True
+        self.assertFalse(self.voice._can_be_cut())
+        server.CONFIG.pop("cortar_hablando")
+        self.voice.speak_until = 0
+        self.assertFalse(self.voice._can_be_cut())
+        self.voice.speak_until = time.time() + 5
+        server.CONFIG["pc_voice"] = False  # the phone speaks, and the room's microphone may hear it
+        self.assertFalse(self.voice._can_be_cut())
+
+    def test_barge_hushes(self):
+        self.voice.speak_until, hush = time.time() + 5, self.voice.hush
+        server.CONFIG["pc_voice"] = False  # no winsound in the test
+        self.voice._barge()
+        self.assertEqual(self.voice.hush, hush + 1)
+        self.assertEqual(self.voice.speak_until, 0.0)

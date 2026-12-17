@@ -156,3 +156,99 @@ class WhisperFilterTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeVad:
+    """Speech is whatever chunk says VOICE."""
+
+    def has_speech(self, pcm, frames=6):
+        return b"VOICE" in pcm
+
+
+class BargeTest(unittest.TestCase):
+    """Talking over Jarvis (with a headset, so he can't hear himself) cuts him off without the wake word."""
+
+    def run_loop(self, chunks, speaking=True, followup=True):
+        events = {"barge": 0, "wake": [], "heard": []}
+        listener = jarvis.Listener(os.devnull, events["wake"].append, lambda t: None, lambda f: None, vad=FakeVad(),
+                                   speaking=lambda: speaking, on_barge=lambda: events.__setitem__("barge", events["barge"] + 1))
+        if followup:
+            listener.listen_now(delay=60, timeout=6, followup=True)  # the reply still has a minute to go
+        mic = FakeMic(chunks)
+        reads = iter(range(len(chunks) + 2))
+        listener.enabled = lambda: next(reads, None) is not None
+
+        class Rec(FakeRecognizer):
+            def AcceptWaveform(self, data):
+                if self.grammar is None:
+                    events["heard"].append(data)
+                return False
+
+        listener._loop(types.SimpleNamespace(KaldiRecognizer=Rec), None, mic)
+        return events, listener
+
+    def test_sustained_voice_cuts_and_listens_with_what_was_said(self):
+        events, listener = self.run_loop([b"\0\0", b"VOICE1", b"VOICE2", b"VOICE3", b"VOICE4", b"VOICE5"])
+        self.assertEqual(events["barge"], 1)
+        self.assertEqual(events["wake"], [True])  # the follow-up turn opened now, not when the reply would end
+        self.assertIn(b"VOICE1VOICE2VOICE3VOICE4", events["heard"][0])  # the start of what was said is not lost
+
+    def test_a_short_sound_does_not_cut(self):
+        events, _ = self.run_loop([b"VOICE1", b"VOICE2", b"\0\0", b"VOICE3", b"\0\0"])
+        self.assertEqual(events["barge"], 0)
+
+    def test_only_while_jarvis_speaks(self):
+        events, _ = self.run_loop([b"VOICE%d" % i for i in range(6)], speaking=False)
+        self.assertEqual(events["barge"], 0)
+
+    def test_without_a_conversation_it_only_cuts(self):
+        events, listener = self.run_loop([b"VOICE%d" % i for i in range(6)], followup=False)
+        self.assertEqual(events["barge"], 1)
+        self.assertEqual(events["wake"], [])
+
+
+class SileroCheckTest(unittest.TestCase):
+    """Whisper hearing nothing used to mean "trust Vosk"; now Silero has to hear a voice for that."""
+
+    def finish(self, speech):
+        calls = {"command": [], "idle": []}
+
+        class Vad:
+            def has_speech(self, pcm, frames=6):
+                return speech
+
+        listener = jarvis.Listener(os.devnull, lambda f: None, calls["command"].append, calls["idle"].append,
+                                   transcribe=lambda pcm: "", vad=Vad())
+        listener.audio, listener.wake_audio = [b"ORDER"], b"WAKE"
+        listener._finish(FakeResult("los"), final=False)
+        return calls
+
+    def test_noise_is_dropped(self):
+        self.assertEqual(self.finish(False), {"command": [], "idle": [True]})
+
+    def test_a_voice_still_trusts_vosk(self):
+        self.assertEqual(self.finish(True)["command"], [["los"]])
+
+
+@unittest.skipUnless(os.path.exists(os.path.join(os.path.dirname(jarvis.__file__), "data", "ultima-orden.wav")),
+                     "sin grabación real")
+class RealVadTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import wave
+        import numpy
+        cls.vad = jarvis.Vad()
+        with wave.open(os.path.join(os.path.dirname(jarvis.__file__), "data", "ultima-orden.wav")) as w:
+            cls.voice = w.readframes(w.getnframes())
+        rng = numpy.random.default_rng(0)
+        cls.noise = (rng.normal(0, 3000, jarvis.RATE * 2)).astype("<i2").tobytes()
+        t = numpy.arange(jarvis.RATE * 2) / jarvis.RATE
+        cls.tones = (8000 * numpy.sin(2 * numpy.pi * 440 * t) * (numpy.sin(2 * numpy.pi * 2 * t) > 0)).astype("<i2").tobytes()
+
+    def test_the_users_recorded_order_is_speech(self):
+        self.assertTrue(self.vad.has_speech(self.voice))
+
+    def test_noise_silence_and_beeps_are_not(self):
+        for name, pcm in (("ruido", self.noise), ("silencio", b"\0\0" * jarvis.RATE), ("pitidos", self.tones)):
+            with self.subTest(name):
+                self.assertFalse(self.vad.has_speech(pcm))

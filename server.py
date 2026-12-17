@@ -1544,6 +1544,10 @@ def chime_file(kind):
     return path
 
 
+# Outputs the microphone can't hear: on them, talking over Jarvis can cut him off.
+HEADSET = re.compile(r"auricular|headset|headphone|cascos|hyperx|arctis|buds|airpods", re.I)
+
+
 class Voice:
     """Bridges the PC-side wake word listener and the phone, which polls /api/state and speaks the reply."""
 
@@ -1563,6 +1567,7 @@ class Voice:
         self.clips = collections.OrderedDict()
         self.pc_turn = 0
         self.talk = 0  # bumped by each PC reply; the sentences left of an older one are dropped
+        self.headset = False  # whether the reply being spoken goes to a headset; checked once per reply
 
     def conversing(self):
         return time.time() < self.conv_until
@@ -1588,7 +1593,8 @@ class Voice:
             mic=lambda: CONFIG.get("mic"),
             debug_wav=os.path.join(BASE, "data", "ultima-orden.wav"),
             transcribe=self._transcribe, before_wake=asistente.BEFORE_WAKE,
-            on_reject=lambda text: self._log("falsa activación, Whisper no oyó Jarvis: %s" % text))
+            on_reject=lambda text: self._log("falsa activación, no era para mí: %s" % text),
+            vad=self._vad(jarvis), speaking=self._can_be_cut, on_barge=self._barge)
         self.speaker = jarvis.Speaker(os.path.join(BASE, "models", "kokoro"), CONFIG.get("tts_voice", "em_alex"))
 
     def talk(self, on):
@@ -1661,6 +1667,7 @@ class Voice:
         first = self._speak(parts[0])
         if not first:
             return {}
+        self.headset = self._headset()
         with self.lock:
             self.talk += 1
             turn, hush = self.talk, self.hush
@@ -1713,17 +1720,44 @@ class Voice:
         except (OSError, RuntimeError) as exc:
             self._log("sonido: %s" % exc)
 
+    def _vad(self, jarvis):
+        try:
+            return jarvis.Vad()
+        except Exception as exc:
+            self._log("silero no disponible: %s" % exc)
+            return None
+
+    def _cut(self, why):
+        with self.lock:
+            cut = time.time() < self.speak_until
+            if cut:
+                self.hush += 1
+                self.speak_until = 0.0
+                self._log(why)
+        if cut and CONFIG.get("pc_voice", True):
+            import winsound
+            winsound.PlaySound(None, 0)
+
+    def _barge(self):
+        self._cut("interrumpido al hablarle")
+
+    def _headset(self):
+        try:
+            out = next((d["label"] for d in output_devices() if d.get("default")), "")
+        except Exception:
+            return False
+        return bool(HEADSET.search(out))
+
+    def _can_be_cut(self):
+        """Talking over Jarvis cuts him off only if the microphone can't hear him: a reply on speakers would cut itself."""
+        if time.time() >= self.speak_until or not CONFIG.get("pc_voice", True):
+            return False
+        forced = CONFIG.get("cortar_hablando", "auto")
+        return self.headset if forced == "auto" else bool(forced)
+
     def _wake(self, followup):
         if not followup:
-            with self.lock:
-                cut = time.time() < self.speak_until
-                if cut:
-                    self.hush += 1
-                    self.speak_until = 0.0
-                    self._log("interrumpido mientras hablaba")
-            if cut and CONFIG.get("pc_voice", True):
-                import winsound
-                winsound.PlaySound(None, 0)
+            self._cut("interrumpido mientras hablaba")
             self._beep("wake")
         if CONFIG.get("claude", True):
             BRAIN.warm()
