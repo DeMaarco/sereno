@@ -202,6 +202,11 @@ def fix_order(actions, order):
         wrong = SHUTDOWN_TOOLS | (set() if re.search(r"recordatorio|alarma|temporizador|aviso", text)
                                   else {"cancelar_recordatorios"})
         return [cancel if a.get("herramienta") in wrong else a for a in actions]
+    # "mejor en 20" after a reminder in minutes came back as 20 seconds 1 time in 3; nobody means seconds unsaid.
+    if not re.search(r"segund|\bseg\b|minut|\bmin\b|hora|\bh\b", text):
+        bare = {int(n) for n in re.findall(r"\ben (\d+)\b", text)}
+        actions = [dict(a, segundos=a["segundos"] * 60)
+                   if a.get("herramienta") == "recordatorio" and a.get("segundos") in bare else a for a in actions]
     return actions
 
 

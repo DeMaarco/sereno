@@ -281,3 +281,20 @@ class NeedsInternetTest(unittest.TestCase):
         self.assertFalse(cerebro.needs_internet({"respuesta": "¡Hola! ¿En qué te ayudo?", "acciones": []}))
         self.assertFalse(cerebro.needs_internet({"respuesta": "Buscando en YouTube.",
                                                  "acciones": [{"herramienta": "poner_video"}]}))
+
+
+class BareNumberIsMinutesTest(unittest.TestCase):
+    """After "recuérdame en 10 minutos sacar la pizza", "mejor en 20" came back as 20 seconds 1 time in 3."""
+
+    def remind(self, seconds, order):
+        return cerebro.fix_order([{"herramienta": "recordatorio", "segundos": seconds, "texto": "pizza"}], order)
+
+    def test_a_number_without_unit_is_minutes(self):
+        self.assertEqual(self.remind(20, "mejor en 20")[0]["segundos"], 1200)
+        self.assertEqual(self.remind(5, "avísame en 5")[0]["segundos"], 300)
+
+    def test_a_said_unit_or_converted_value_is_kept(self):
+        self.assertEqual(self.remind(20, "mejor en 20 segundos")[0]["segundos"], 20)
+        self.assertEqual(self.remind(1200, "mejor en 20")[0]["segundos"], 1200)
+        self.assertEqual(self.remind(7200, "en 2 horas")[0]["segundos"], 7200)
+        self.assertEqual(self.remind(90, "en 90 seg")[0]["segundos"], 90)
