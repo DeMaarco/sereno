@@ -1,0 +1,194 @@
+"""Creates events in iCloud Calendar over CalDAV, with an app-specific password from appleid.apple.com.
+Reading stays in agenda.py (the published ICS); this only writes, and only after the user says yes."""
+import base64
+import datetime
+import json
+import os
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+import xml.etree.ElementTree as ET
+
+import asistente
+
+ROOT = "https://caldav.icloud.com/"
+NS = {"d": "DAV:", "c": "urn:ietf:params:xml:ns:caldav"}
+WEEKDAYS = ["lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo"]
+MONTHS = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
+          "noviembre", "diciembre"]
+SETUP = ("No tengo acceso a tu calendario de iCloud. Crea una contraseña específica de app en appleid.apple.com "
+         "y guárdala en data/icloud.json con usuario y clave_app.")
+
+
+class CalendarError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- spoken dates
+
+def _date(year, month, day):
+    try:
+        return datetime.date(year, month, day)
+    except ValueError:
+        return None
+
+
+def parse_day(text, today):
+    """The day the user said ("mañana", "el martes", "el 22 de diciembre", "2027-01-05"); None if not a day.
+    A bare weekday or day number is the next one to come, never one already past."""
+    text = asistente.numbers_to_digits(asistente.norm(text or ""))
+    m = re.search(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b", text)
+    if m:
+        return _date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    m = re.search(r"\b(\d{1,2})/(\d{1,2})\b", text) or re.search(
+        r"\b(\d{1,2}) de (%s)\b" % "|".join(MONTHS), text)
+    if m:
+        month = int(m.group(2)) if m.group(2).isdigit() else MONTHS.index(m.group(2)) + 1
+        day = _date(today.year, month, int(m.group(1)))
+        if day and day < today:
+            day = _date(today.year + 1, month, int(m.group(1)))
+        return day
+    m = re.search(r"\b(?:el|dia) (\d{1,2})\b", text) or re.fullmatch(r"(\d{1,2})", text)
+    if m:
+        n = int(m.group(1))
+        year, month = (today.year, today.month) if n >= today.day else (
+            (today.year + 1, 1) if today.month == 12 else (today.year, today.month + 1))
+        return _date(year, month, n)
+    if re.search(r"\bpasado manana\b", text):
+        return today + datetime.timedelta(days=2)
+    if re.search(r"\bmanana\b", text):
+        return today + datetime.timedelta(days=1)
+    if re.search(r"\bhoy\b", text):
+        return today
+    m = re.search(r"\b(%s)\b" % "|".join(WEEKDAYS), text)
+    if m:
+        ahead = (WEEKDAYS.index(m.group(1)) - today.weekday()) % 7 or 7
+        return today + datetime.timedelta(days=ahead)
+    return None
+
+
+# ---------------------------------------------------------------- ICS
+
+def _escape(text):
+    return re.sub(r"([\\;,])", r"\\\1", text).replace("\n", "\\n")
+
+
+def _fold(line):
+    """RFC 5545 caps lines at 75 octets; a multi-byte character must not be split across the fold."""
+    out, cur = [], ""
+    for ch in line:
+        limit = 75 if not out else 74
+        if len((cur + ch).encode("utf-8")) > limit:
+            out.append(cur)
+            cur = ""
+        cur += ch
+    out.append(cur)
+    return "\r\n ".join(out)
+
+
+def _utc(dt):
+    return dt.astimezone(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def build_ics(uid, title, start, minutes, stamp):
+    """start: a date (all-day event) or a naive local datetime lasting `minutes`."""
+    if isinstance(start, datetime.datetime):
+        when = ["DTSTART:" + _utc(start), "DTEND:" + _utc(start + datetime.timedelta(minutes=minutes or 60))]
+    else:
+        when = ["DTSTART;VALUE=DATE:" + start.strftime("%Y%m%d"),
+                "DTEND;VALUE=DATE:" + (start + datetime.timedelta(days=1)).strftime("%Y%m%d")]
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Sereno//ES", "BEGIN:VEVENT", "UID:" + uid,
+             "DTSTAMP:" + _utc(stamp)] + when + ["SUMMARY:" + _escape(title), "END:VEVENT", "END:VCALENDAR"]
+    return "".join(_fold(ln) + "\r\n" for ln in lines)
+
+
+# ---------------------------------------------------------------- CalDAV
+
+class Calendar:
+    def __init__(self, creds_path, cache_path, opener=urllib.request.urlopen, timeout=10):
+        self.creds_path, self.cache_path, self.opener, self.timeout = creds_path, cache_path, opener, timeout
+
+    def _creds(self):
+        try:
+            with open(self.creds_path, encoding="utf-8-sig") as f:
+                creds = json.load(f)
+            return creds["usuario"], creds["clave_app"], (creds.get("calendario") or "").lower()
+        except (OSError, ValueError, KeyError):
+            raise CalendarError(SETUP)
+
+    def _request(self, method, url, body, headers):
+        user, password, _ = self._creds()
+        auth = base64.b64encode(("%s:%s" % (user, password)).encode()).decode()
+        req = urllib.request.Request(url, data=body.encode("utf-8"), method=method,
+                                     headers=dict(headers, Authorization="Basic " + auth))
+        try:
+            with self.opener(req, timeout=self.timeout) as resp:
+                return resp.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                raise CalendarError("iCloud no acepta la contraseña de app de data/icloud.json.")
+            raise CalendarError("iCloud ha contestado %d." % exc.code)
+        except OSError as exc:
+            raise CalendarError("No llego a iCloud: %s" % exc)
+
+    def _propfind(self, url, props, depth):
+        body = ('<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">'
+                "<d:prop>%s</d:prop></d:propfind>" % props)
+        text = self._request("PROPFIND", url, body, {"Depth": depth, "Content-Type": "application/xml"})
+        try:
+            return ET.fromstring(text)
+        except ET.ParseError:
+            raise CalendarError("iCloud ha devuelto una respuesta que no entiendo.")
+
+    def _discover(self):
+        tree = self._propfind(ROOT, "<d:current-user-principal/>", "0")
+        href = tree.find(".//d:current-user-principal/d:href", NS)
+        if href is None:
+            raise CalendarError("No encuentro tu cuenta en iCloud.")
+        principal = urllib.parse.urljoin(ROOT, href.text.strip())
+        tree = self._propfind(principal, "<c:calendar-home-set/>", "0")
+        href = tree.find(".//c:calendar-home-set/d:href", NS)
+        if href is None:
+            raise CalendarError("No encuentro tus calendarios en iCloud.")
+        home = urllib.parse.urljoin(principal, href.text.strip())
+        tree = self._propfind(home, "<d:displayname/><d:resourcetype/><c:supported-calendar-component-set/>", "1")
+        wanted, found = self._creds()[2], []
+        for resp in tree.findall("d:response", NS):
+            if resp.find(".//d:resourcetype/c:calendar", NS) is None:
+                continue
+            comps = [c.get("name") for c in resp.findall(".//c:supported-calendar-component-set/c:comp", NS)]
+            if comps and "VEVENT" not in comps:
+                continue
+            name = (resp.findtext(".//d:displayname", "", NS) or "").strip().lower()
+            found.append((name, urllib.parse.urljoin(home, resp.findtext("d:href", "", NS).strip())))
+        if not found:
+            raise CalendarError("No tienes ningún calendario de iCloud donde apuntar eventos.")
+        return next((url for name, url in found if wanted and name == wanted), found[0][1])
+
+    def calendar_url(self):
+        try:
+            with open(self.cache_path, encoding="utf-8") as f:
+                return json.load(f)["url"]
+        except (OSError, ValueError, KeyError):
+            pass
+        url = self._discover()
+        with open(self.cache_path, "w", encoding="utf-8") as f:
+            json.dump({"url": url}, f)
+        return url
+
+    def create(self, title, day, at=None, minutes=60, now=None):
+        """day: date; at: time or None for an all-day event. Returns the new event's UID."""
+        uid = str(uuid.uuid4()).upper()
+        start = datetime.datetime.combine(day, at) if at else day
+        body = build_ics(uid, title, start, minutes, now or datetime.datetime.now())
+        try:
+            self._request("PUT", self.calendar_url() + uid + ".ics", body,
+                          {"Content-Type": "text/calendar; charset=utf-8", "If-None-Match": "*"})
+        except CalendarError:
+            # The cached calendar may have been deleted or moved; look it up again next time.
+            if os.path.exists(self.cache_path):
+                os.remove(self.cache_path)
+            raise
+        return uid

@@ -134,6 +134,12 @@ Si prefieres hacerlo paso a paso:
   `http://127.0.0.1:8800/spotify/callback`. Después abre `http://localhost:8800/spotify` y pega el Client ID.
 - **Calendario:** en la carpeta `agenda_dir` de la config, crea un `config.txt` con una URL de calendario ICS por
   línea. Por ejemplo, la «dirección secreta en formato iCal» de Google Calendar.
+- **Apuntar eventos (iCloud):** crea una [contraseña específica de app](https://account.apple.com) y guárdala en
+  `data/icloud.json`: `{"usuario": "tu@icloud.com", "clave_app": "xxxx-xxxx-xxxx-xxxx"}`. Añade `"calendario": "Casa"`
+  si no quieres el primero. Siempre pregunta antes de apuntar. Con Google Calendar, de momento solo lee.
+- **Discord:** en Discord, Ajustes → Atajos de teclado, asigna Ctrl+Shift+M a «Activar/desactivar silencio» y
+  Ctrl+Shift+D a «Activar/desactivar ensordecer». Si usas otros, cámbialos en los botones `discordmute` y
+  `discorddeafen` de `panel-config.json`.
 - **Internet:** con el [Claude Code CLI](https://claude.com/claude-code) instalado y con la sesión iniciada, responde
   preguntas que necesitan internet y toma el relevo mientras juegas.
 - **Tablet o móvil:** permite su IP con `python server.py --permitir 192.168.1.50` y abre
@@ -150,6 +156,8 @@ Empieza con «Jarvis» y después la orden.
 | Música y vídeo | «Pon Aitana», «pon mi lista del gimnasio», «pon el último vídeo de un canal» |
 | El tiempo | «¿Qué tiempo hace?», «¿va a llover mañana en Sevilla?» |
 | Recordatorios | «Avísame en 20 minutos de sacar la ropa», «pon una alarma a las 7 y media» |
+| Calendario | «Apúntame el dentista el martes a las 5», «el viernes cena con Ana» |
+| Discord | «Silénciame en Discord», «ensordéceme» |
 | El PC | «Sube el volumen», «cierra Discord», «minimiza todo», «¿cómo va el PC?» |
 | Archivos | «Busca el PDF del contrato», «¿qué hay en Descargas?» |
 | Memoria | «Recuerda que juego los martes», «olvida eso» |
@@ -178,6 +186,7 @@ Cada orden sigue este camino:
 | `asistente.py` | Reglas para entender órdenes sin modelo, como horas, volumen o apagado |
 | `correo.py` | Gmail por IMAP en solo lectura, clasificación y seguimiento de candidaturas |
 | `agenda.py` | Briefing de buenos días a partir de calendarios ICS |
+| `calendario.py` | Apunta eventos en iCloud por CalDAV |
 | `musica.py` | Spotify por su API y YouTube |
 | `partida.py` | Modo partida: detecta el juego, cuenta la sesión y la resume |
 | `recordatorios.py` | Alarmas y recordatorios, guardados en disco |

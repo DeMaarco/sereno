@@ -44,6 +44,11 @@ class ClockTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             cerebro.to_intent("recordatorio", {"hora": None, "segundos": None, "texto": "x"}, {})
 
+    def test_discord_presses_its_own_keybind_buttons(self):
+        self.assertEqual(cerebro.to_intent("discord", {"accion": "microfono"}, {})["id"], "discordmute")
+        self.assertEqual(cerebro.to_intent("discord", {"accion": "ensordecer"}, {})["id"], "discorddeafen")
+        self.assertEqual(cerebro.to_intent("discord", {"accion": None}, {})["id"], "discordmute")
+
     def test_wake_up_alarm_without_period_is_in_the_morning(self):
         self.assertEqual(self.secs("alarma a las 7 y media para despertarme"), 13 * 3600 + 1800)
 

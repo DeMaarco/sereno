@@ -180,6 +180,22 @@
       "value": "win+alt+printscreen"
     },
     {
+      "id": "discordmute",
+      "page": "juego",
+      "label": "Silenciarme en Discord",
+      "icon": "🎙️",
+      "type": "keys",
+      "value": "ctrl+shift+m"
+    },
+    {
+      "id": "discorddeafen",
+      "page": "juego",
+      "label": "Ensordecer en Discord",
+      "icon": "🎧",
+      "type": "keys",
+      "value": "ctrl+shift+d"
+    },
+    {
       "id": "lock",
       "page": "sistema",
       "label": "Bloquear",
@@ -249,7 +265,7 @@
       ]
     }
   ],
-  "version": 3,
+  "version": 4,
   "allowed_ips": [
     "192.168.1.X"
   ],

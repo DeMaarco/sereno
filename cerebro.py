@@ -14,7 +14,9 @@ import threading
 import time
 import urllib.request
 
+import agenda
 import asistente
+import calendario
 
 SYSTEM = """Eres Jarvis, el asistente de voz del PC de tu usuario (Windows, juega a videojuegos). Hablas español de España y le tratas de tú.
 
@@ -39,6 +41,8 @@ Herramientas:
 - modo_privado: solo si dice "modo privado" o que dejes de escucharle; silenciar = true para activarlo (apaga el micrófono y dejas de oír hasta que lo quite desde el panel), false para quitarlo.
 - recordatorio: también para temporizadores y alarmas. Usa segundos (dentro de cuánto) o hora ("HH:MM" en 24 h si dice una hora concreta: "a las 7 y media" = "07:30", "a las 8 de la tarde" = "20:00"; si no dice mañana o tarde deja la hora tal cual y el panel elige la próxima), y texto (qué recordarle, corto; "Alarma" o "Se acabó el tiempo" si no dice nada).
 - cancelar_recordatorios: borra todos los recordatorios.
+- crear_evento: apunta un evento en su calendario ("apúntame el dentista el martes a las 5", "el viernes cena con Ana"). texto = qué es, corto y con mayúscula ("Dentista", "Cena con Ana"); fecha = el día tal como lo dice ("mañana", "el martes", "el 22 de diciembre"); hora = "HH:MM" en 24 h o null si no dice hora (evento de todo el día). El panel pregunta antes de apuntarlo. Deja "respuesta" vacía.
+- discord: accion = microfono (silenciar o quitar el silencio de su micro en Discord: "silénciame en Discord", "quita el silencio del Discord", "actívame el micro en Discord") | ensordecer (dejar de oír, o volver a oír, a los demás en Discord: "ensordéceme"). Las dos son interruptores: la misma acción lo pone y lo quita.
 - escribir_texto: texto que se teclea en la ventana activa.
 - buscar: donde = google | youtube, consulta.
 - estado_pc: uso de CPU, memoria, gráfica y temperaturas. El panel lee los datos en voz alta después de tu respuesta, así que deja "respuesta" vacía o pon solo una entradilla muy corta.
@@ -66,12 +70,13 @@ FILE_TOOLS = ["crear_carpeta", "crear_archivo", "abrir_ruta", "listar_carpeta", 
               "abrir_programa"]
 FIXED_TOOLS = ["volumen_general", "musica", "poner_musica", "poner_video", "microfono", "recordatorio", "cancelar_recordatorios", "escribir_texto",
                "buscar", "estado_pc", "apagar_en", "confirmar_pendiente", "buenas_noches", "recordar",
-               "olvidar", "abrir_web", "ventana", "modo_privado", "notificaciones", "correo", "tiempo", "buenos_dias"] + FILE_TOOLS
+               "olvidar", "abrir_web", "ventana", "modo_privado", "notificaciones", "correo", "tiempo", "buenos_dias", "crear_evento", "discord"] + FILE_TOOLS
+DISCORD_ACTIONS = ["microfono", "ensordecer"]
 WINDOW_ACTIONS = ["minimizar_todo", "restaurar_todo", "cerrar", "minimizar", "maximizar", "enfocar"]
 MEMORY_KINDS = ["identidad", "preferencia", "hecho", "proyecto", "procedimiento"]
 # Tools whose output carries information the user asked for, so it is spoken even when Claude wrote a reply.
 SPOKEN_TOOLS = {"estado_pc", "listar_carpeta", "buscar_archivo", "poner_musica", "poner_video", "notificaciones",
-                "correo", "tiempo", "buenos_dias"}
+                "correo", "tiempo", "buenos_dias", "crear_evento"}
 
 
 def _null_or(schema):
@@ -100,9 +105,11 @@ def build_schema(ctx):
         "nivel": _null_or({"type": "integer"}),
         "cambio": _null_or({"type": "integer"}),
         "silenciar": _null_or({"type": "boolean"}),
-        "accion": _null_or({"type": "string", "enum": ["reproducir", "pausar", "siguiente", "anterior"] + WINDOW_ACTIONS}),
+        "accion": _null_or({"type": "string", "enum": ["reproducir", "pausar", "siguiente", "anterior"] + WINDOW_ACTIONS
+                                                    + DISCORD_ACTIONS}),
         "segundos": _null_or({"type": "integer"}),
         "hora": _null_or({"type": "string"}),
+        "fecha": _null_or({"type": "string"}),
         "texto": _null_or({"type": "string"}),
         "donde": _null_or({"type": "string", "enum": ["google", "youtube"]}),
         "consulta": _null_or({"type": "string"}),
@@ -136,7 +143,8 @@ TOOL_FIELDS = {
                                                                                 "anterior"])],
     "poner_musica": ["consulta", ("que", ["cancion", "artista", "album", "lista"])],
     "poner_video": ["consulta", ("que", ["video", "ultimo_video"])], "tiempo": ["consulta", ("que", ["hoy", "manana"])],
-    "correo": [("que", ["resumen", "candidaturas"])],
+    "correo": [("que", ["resumen", "candidaturas"])], "crear_evento": ["texto", "fecha", "hora"],
+    "discord": [("accion", DISCORD_ACTIONS)],
     "microfono": ["silenciar"], "modo_privado": ["silenciar"], "recordatorio": ["segundos", "hora", "texto"],
     "escribir_texto": ["texto"], "buscar": ["donde", "consulta"], "apagar_en": ["segundos"],
     "buenas_noches": ["segundos"], "recordar": ["texto", "tipo"], "olvidar": ["texto"], "abrir_web": ["consulta"],
@@ -201,6 +209,28 @@ def build_system(ctx, local=False):
     return SYSTEM % "\n".join(extra)
 
 
+def event_intent(args, ctx, now):
+    title = (args.get("texto") or "").strip()[:120]
+    day = calendario.parse_day(args.get("fecha"), now.date())
+    if not title or not day:
+        raise ValueError("evento sin título o sin día")
+    at = re.match(r"^\s*(\d{1,2})(?:[:.h ](\d{2}))?\s*$", args.get("hora") or "")
+    when, hhmm = "", None
+    if at:
+        h, minute = int(at.group(1)), int(at.group(2) or 0)
+        # Appointments are rarely before 8 am: "a las 5" without "de la mañana" is the afternoon.
+        if h < 8 and not re.search(r"\bde la (manana|madrugada)\b", asistente.norm(ctx.get("order") or "")):
+            h += 12
+        if h > 23 or minute > 59:
+            raise ValueError("hora imposible")
+        hhmm = "%02d:%02d" % (h, minute)
+        when = " " + agenda.spoken_time(datetime.time(h, minute))
+    ahead = (day - now.date()).days
+    spoken_day = {0: "hoy", 1: "mañana"}.get(ahead) or "el %s %d" % (agenda.DAY_NAMES[day.weekday()], day.day)
+    return {"do": "event", "title": title, "date": day.isoformat(), "time": hhmm,
+            "confirm": "¿Apunto «%s» %s%s?" % (title, spoken_day, when)}
+
+
 def to_intent(name, args, ctx, now=None):
     """Maps a tool call to the same intent dicts the rule-based assistant produces, so execute() handles both."""
     if name == "volumen_general":
@@ -243,6 +273,11 @@ def to_intent(name, args, ctx, now=None):
         return {"do": "notifications"}
     if name == "correo":
         return {"do": "applications" if args.get("que") == "candidaturas" else "mail"}
+    if name == "crear_evento":
+        return event_intent(args, ctx, now or datetime.datetime.now())
+    if name == "discord":
+        return {"do": "action", "id": "discorddeafen" if args.get("accion") == "ensordecer" else "discordmute",
+                "say": "Hecho."}
     if name == "buenos_dias":
         return {"do": "briefing"}
     if name == "modo_privado":
@@ -499,6 +534,8 @@ class Brain:
                     pending["token"] = token
                     if intent.get("do") == "goodnight":
                         outputs.append("¿Apago el PC?")
+                    elif intent.get("do") == "event":
+                        outputs.append(intent["confirm"])
                 else:
                     outputs.append(self.run_intent(intent) or "")
             return " ".join(o for o in outputs if o), False

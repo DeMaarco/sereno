@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, quote_plus
 import agenda
 import archivos
 import asistente
+import calendario
 import cerebro
 import correo
 import memoria
@@ -34,7 +35,7 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE, "panel-config.json")
 STATIC = os.path.join(BASE, "web")
 CREATE_NO_WINDOW = 0x08000000
-CONFIG_VERSION = 3
+CONFIG_VERSION = 4
 
 DEFAULT_ACTIONS = [
     {"id": "prev", "page": "musica", "label": "Anterior", "icon": "⏮", "type": "keys", "value": "media_prev"},
@@ -65,6 +66,11 @@ DEFAULT_ACTIONS = [
     {"id": "clip", "page": "juego", "label": "Clip 30 s", "icon": "⏪", "type": "keys", "value": "win+alt+g"},
     {"id": "record", "page": "juego", "label": "Grabar", "icon": "🔴", "type": "keys", "value": "win+alt+r"},
     {"id": "gameshot", "page": "juego", "label": "Captura", "icon": "📸", "type": "keys", "value": "win+alt+printscreen"},
+    # Discord's own global keybinds (Ajustes > Atajos de teclado); its voice API needs an approval we don't have.
+    {"id": "discordmute", "page": "juego", "label": "Silenciarme en Discord", "icon": "🎙️", "type": "keys",
+     "value": "ctrl+shift+m"},
+    {"id": "discorddeafen", "page": "juego", "label": "Ensordecer en Discord", "icon": "🎧", "type": "keys",
+     "value": "ctrl+shift+d"},
 
     {"id": "lock", "page": "sistema", "label": "Bloquear", "icon": "🔒", "type": "system", "value": "lock"},
     {"id": "monitoroff", "page": "sistema", "label": "Apagar pantalla", "icon": "🌑", "type": "system", "value": "monitor_off"},
@@ -107,8 +113,14 @@ def load_config():
         if key not in cfg:
             cfg[key] = value
             changed = True
-    if cfg.get("version", 1) < CONFIG_VERSION:
+    if cfg.get("version", 1) < 3:
         cfg["actions"] = DEFAULT_ACTIONS
+        changed = True
+    if cfg.get("version", 1) < CONFIG_VERSION:
+        # Version 4 only adds the Discord buttons: keep the user's own buttons.
+        ids = {a["id"] for a in cfg["actions"]}
+        cfg["actions"] += [a for a in DEFAULT_ACTIONS
+                           if a["id"] in ("discordmute", "discorddeafen") and a["id"] not in ids]
         cfg["version"] = CONFIG_VERSION
         changed = True
     if changed:
@@ -1237,6 +1249,13 @@ def execute(intent):
     elif do == "briefing":
         say = agenda.briefing(CONFIG.get("agenda_dir", agenda.WIDGET), CONFIG.get("daily_log", agenda.DAILY_LOG),
                               os.path.join(BASE, "data"), mail_note=mail_note())
+    elif do == "event":
+        try:
+            CALENDAR.create(intent["title"], datetime.date.fromisoformat(intent["date"]),
+                            datetime.time.fromisoformat(intent["time"]) if intent.get("time") else None)
+            say = "Apuntado en tu calendario."
+        except calendario.CalendarError as exc:
+            say = str(exc)
     elif do == "notifications":
         say = notificaciones.spoken_summary(notificaciones.read())
     elif do in ("mail", "applications"):
@@ -1250,7 +1269,7 @@ def execute(intent):
 
 def park_intent(intent):
     risky = intent.get("do") == "shutdown_in" or (intent.get("do") == "goodnight" and intent.get("shutdown")) or (
-        intent.get("op") == "papelera") or (
+        intent.get("op") == "papelera") or intent.get("do") == "event" or (
         intent.get("do") == "action" and (find_action(intent.get("id")) or {}).get("confirm"))
     if not risky:
         return None
@@ -1786,6 +1805,8 @@ def ip_allowed(ip):
     return ip in ips or ip in ("127.0.0.1", "::1") or ip in own_ips()
 MEDIA = None
 STATS = None
+CALENDAR = calendario.Calendar(os.path.join(BASE, "data", "icloud.json"),
+                              os.path.join(BASE, "data", "icloud-cache.json"))
 REMINDERS = recordatorios.Reminders(on_fire=ring_alarm, path=os.path.join(BASE, "data", "recordatorios.json"))
 VOICE = Voice()
 BRAIN = cerebro.Brain(CONFIG.get("claude_model", "claude-haiku-5-5"), lambda intent: execute(intent)["reply"],
