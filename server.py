@@ -2101,6 +2101,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/private":
             VOICE.set_private(self._form().get("on") == "1")
             return self._send(200, VOICE.snapshot())
+        if path == "/api/say":
+            text = self._form().get("text", "").strip()[:500]
+            if not text:
+                return self._send(400, {"error": "sin texto"})
+            VOICE.announce(text)
+            return self._send(200, {"ok": True})
         return self._send(404, {"error": "no encontrado"})
 
 
