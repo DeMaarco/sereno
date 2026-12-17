@@ -252,3 +252,57 @@ class RealVadTest(unittest.TestCase):
         for name, pcm in (("ruido", self.noise), ("silencio", b"\0\0" * jarvis.RATE), ("pitidos", self.tones)):
             with self.subTest(name):
                 self.assertFalse(self.vad.has_speech(pcm))
+
+
+def tone(db, chunks=1):
+    import numpy
+    amp = 10 ** (db / 20) * 32767 * 2 ** 0.5
+    t = numpy.arange(jarvis.CHUNK // 2 * chunks) / jarvis.RATE
+    return (amp * numpy.sin(2 * numpy.pi * 220 * t)).astype("<i2").tobytes()
+
+
+class EarlyTest(unittest.TestCase):
+    """Whisper (~1.5 s) starts in the pause at the end of the order instead of after Vosk closes it (~1 s later)."""
+
+    def setUp(self):
+        self.calls = []
+
+    def transcribe(self, pcm):
+        self.calls.append(len(pcm))
+        return "pon música"
+
+    def feed(self, early, *chunks):
+        audio = b""
+        for chunk in chunks:
+            for i in range(0, len(chunk), jarvis.CHUNK):
+                audio += chunk[i:i + jarvis.CHUNK]
+                early.feed(chunk[i:i + jarvis.CHUNK], lambda: audio)
+        return audio
+
+    def test_a_pause_after_speaking_starts_whisper_and_its_text_is_used(self):
+        early = jarvis.Early(self.transcribe, room_db=-70)
+        audio = self.feed(early, tone(-20, 10), tone(-80, 10))
+        self.assertEqual(early.take(), "pon música")
+        self.assertEqual(len(self.calls), 1)
+        self.assertLess(self.calls[0], len(audio))
+
+    def test_talking_again_drops_it(self):
+        early = jarvis.Early(self.transcribe, room_db=-70)
+        self.feed(early, tone(-20, 10), tone(-80, 4), tone(-40, 2), tone(-80, 1))
+        self.assertIsNone(early.take())
+
+    def test_a_soft_last_word_also_drops_it(self):
+        early = jarvis.Early(self.transcribe, room_db=-70)
+        self.feed(early, tone(-20, 10), tone(-80, 4), tone(-58, 3))
+        self.assertIsNone(early.take())
+
+    def test_nothing_said_starts_nothing(self):
+        early = jarvis.Early(self.transcribe, room_db=-70)
+        self.feed(early, tone(-80, 20))
+        self.assertIsNone(early.take())
+        self.assertEqual(self.calls, [])
+
+    def test_a_fan_in_the_room_is_quiet(self):
+        early = jarvis.Early(self.transcribe, room_db=-42)
+        self.feed(early, tone(-15, 10), tone(-42, 10))
+        self.assertEqual(early.take(), "pon música")

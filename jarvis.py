@@ -170,6 +170,66 @@ class Vad:
         return int((self.model(audio[:usable]) > 0.5).sum()) >= frames
 
 
+def rms_db(pcm):
+    import numpy
+    a = numpy.frombuffer(pcm, dtype=numpy.int16).astype(numpy.float32) / 32768.0
+    return float(10 * numpy.log10(numpy.mean(a * a) + 1e-10)) if len(a) else -100.0
+
+
+class Early:
+    """Idea from Freefall (audio/early.py): Whisper starts in the pause at the end of the order. Vosk only closes it
+    after ~1 s of silence and Whisper then took ~1.5 s more; now most of that is done by the time Vosk closes it.
+    Talking again after the pause, even softly, drops the early text and the whole order is transcribed as before."""
+    PAUSE_CHUNKS = 3
+
+    def __init__(self, transcribe, room_db=-60.0):
+        self.transcribe, self.room, self.heard, self.quiet, self.job = transcribe, room_db, False, 0, None
+
+    def feed(self, chunk, audio):
+        """`audio` returns the order so far; it is only copied when Whisper starts."""
+        db = rms_db(chunk)
+        if db > max(-45.0, self.room + 12):
+            level = "voice"
+        elif db > max(-62.0, self.room + 6):
+            level = "sound"
+        else:
+            level = "quiet"
+        # Before any voice the room level follows whatever is there (a fan); after it only quiet moves it, so a soft
+        # last word can't raise the room over itself.
+        if not self.heard or level == "quiet":
+            self.room = 0.85 * self.room + 0.15 * db
+        self.heard = self.heard or level == "voice"
+        if level == "quiet" or not self.heard:
+            self.quiet += 1
+        else:
+            self.quiet = 0
+            if self.job:
+                self.job["valid"] = False
+        if self.heard and self.quiet >= self.PAUSE_CHUNKS and not (self.job and self.job["valid"]):
+            if self.job and not self.job["done"].is_set():
+                return  # one Whisper at a time; the next pause retries
+            job = {"valid": True, "text": "", "done": threading.Event(), "pcm": audio()}
+            threading.Thread(target=self._run, args=(job,), daemon=True).start()
+            self.job = job
+
+    def _run(self, job):
+        try:
+            job["text"] = self.transcribe(job["pcm"])
+        except Exception:
+            job["text"] = ""
+        finally:
+            job["done"].set()
+
+    def take(self):
+        """The early text if it covers everything said, else None (the caller transcribes the whole order)."""
+        job, self.job = self.job, None
+        if not job:
+            return None
+        # Also when it was dropped: the full transcription would only queue behind it.
+        job["done"].wait()
+        return (job["text"] or None) if job["valid"] else None
+
+
 # 100 ms chunks of voice in a row that cut Jarvis off: long enough that a cough or a click doesn't.
 BARGE_CHUNKS = 4
 
@@ -198,6 +258,7 @@ class Listener:
         # Orders that may come before the wake word ("Buenos días, Jarvis"); anything else ending in it is ignored.
         self.before_wake, self.pre_audio = re.compile(before_wake, re.I) if before_wake else None, b""
         self.armed, self.followup, self.cancelled = None, False, False
+        self.early, self.room_db = None, -60.0
         self.on_wake, self.on_command, self.on_idle, self.enabled = on_wake, on_command, on_idle, enabled
         self.status = "arrancando"
         threading.Thread(target=self._run, daemon=True).start()
@@ -270,7 +331,7 @@ class Listener:
                     cmd_until = time.time() + armed[1]
                     if self.replay:
                         replay, self.replay = self.replay + data, b""
-                        self.audio.append(replay)
+                        self._heard(replay)
                         cmd.AcceptWaveform(replay)
                     continue
                 # While a reply is being spoken (armed, not yet due) the wake word still counts: it cuts Jarvis off.
@@ -278,6 +339,8 @@ class Listener:
                     continue
                 recent.append((fed, data))
                 fed += len(data)
+                # The room's level while waiting for the wake word: falls at once, rises 1 dB a second.
+                self.room_db = min(rms_db(data), self.room_db + 0.1)
                 while recent and recent[0][0] < fed - RATE * 2 * 8:
                     recent.popleft()
                 voiced = voiced + 1 if self.vad and self.speaking() and self.vad.has_speech(data, frames=2) else 0
@@ -317,7 +380,7 @@ class Listener:
                     if offset + len(chunk) <= start:
                         continue
                     piece = chunk[max(0, start - offset):]
-                    self.audio.append(piece)
+                    self._heard(piece)
                     if cmd.AcceptWaveform(piece) and self._finish(cmd, final=False):
                         done = True
                         break
@@ -325,7 +388,7 @@ class Listener:
                     cmd, wake, fed = None, self._wake_recognizer(vosk, model), 0
                     recent.clear()
                 continue
-            self.audio.append(data)
+            self._heard(data)
             finished = cmd.AcceptWaveform(data) and self._finish(cmd, final=False)
             # Vosk only closes an utterance of pure silence after ~5 s; 1.2 s of nothing after "Jarvis" is enough.
             if not finished and self.pre_audio and sum(map(len, self.audio)) >= RATE * 2 * 1.2 and not json.loads(
@@ -342,10 +405,16 @@ class Listener:
 
     def _command_recognizer(self, vosk, model):
         self.audio, self.wake_audio, self.pre_audio = [], b"", b""
+        self.early = Early(self.transcribe, self.room_db) if self.transcribe else None
         rec = vosk.KaldiRecognizer(model, RATE)
         # The small model often gets one word wrong; the caller picks the first alternative the assistant understands.
         rec.SetMaxAlternatives(5)
         return rec
+
+    def _heard(self, data):
+        self.audio.append(data)
+        if self.early:
+            self.early.feed(data, lambda: self.wake_audio + b"".join(self.audio))
 
     def _before_wake(self):
         """Nothing followed the wake word: it may have closed the order ("¿Qué tengo hoy, Jarvis?")."""
@@ -383,7 +452,7 @@ class Listener:
         self._save_audio()
         if self.transcribe:
             try:
-                better = self.transcribe(self.wake_audio + b"".join(self.audio))
+                better = (self.early and self.early.take()) or self.transcribe(self.wake_audio + b"".join(self.audio))
             except Exception:
                 better = ""
             # Whisper hearing nothing used to mean "trust Vosk", which let noise or a video's "la" through as an order.
