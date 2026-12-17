@@ -84,11 +84,13 @@ def _null_or(schema):
 
 
 def _choices(ctx):
+    # Unique: a game with two audio sessions listed its name twice and Claude rejected the whole schema.
+    unique = lambda items: list(dict.fromkeys(items))
     return {
-        "dispositivo": [d["label"] for d in ctx.get("devices", []) if d.get("label")],
-        "app": [a["name"] for a in ctx.get("apps", []) if a.get("name")],
-        "juego": [g["name"] for g in ctx.get("games", []) if g.get("name")],
-        "id": [a["id"] for a in ctx.get("actions", []) if a.get("id")],
+        "dispositivo": unique(d["label"] for d in ctx.get("devices", []) if d.get("label")),
+        "app": unique(a["name"] for a in ctx.get("apps", []) if a.get("name")),
+        "juego": unique(g["name"] for g in ctx.get("games", []) if g.get("name")),
+        "id": unique(a["id"] for a in ctx.get("actions", []) if a.get("id")),
     }
 
 

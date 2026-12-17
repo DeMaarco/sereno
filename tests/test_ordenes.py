@@ -183,3 +183,26 @@ class BrainNoteTest(unittest.TestCase):
         brain.note("sube el volumen", "Subo el volumen.")
         self.assertEqual(brain.history, [("Usuario", "sube el volumen"), ("Jarvis", "Subo el volumen.")])
         self.assertGreater(brain.last, 0)
+
+
+class BareWordTest(unittest.TestCase):
+    """A bare "qué" (an agent's truncated order) locked the PC mid-game: "que" sits inside "bloquear"."""
+    CTX = {"actions": [{"id": "lock", "label": "Bloquear"}, {"id": "calc", "label": "Calculadora"}],
+           "games": [{"appid": "1", "name": "Path of Exile 2"}], "apps": [], "devices": []}
+
+    def test_a_word_inside_another_does_not_match(self):
+        for text in ["qué", "que", "oque"]:
+            with self.subTest(text=text):
+                self.assertIsNone(asistente.interpret(text, self.CTX).get("do"))
+
+    def test_the_start_of_a_word_still_matches(self):
+        self.assertEqual(asistente.interpret("abre la calcul", self.CTX).get("id"), "calc")
+        self.assertEqual(asistente.interpret("juega al path", self.CTX).get("appid"), "1")
+
+
+class SchemaTest(unittest.TestCase):
+    def test_repeated_names_are_listed_once(self):
+        # Two audio sessions of the same game made Claude reject the whole schema ("enum must NOT have duplicate items").
+        ctx = {"apps": [{"app": "poe.exe", "name": "Path of Exile 2"}, {"app": "poe.exe", "name": "Path of Exile 2"},
+                        {"app": "discord.exe", "name": "Discord"}]}
+        self.assertEqual(cerebro._choices(ctx)["app"], ["Path of Exile 2", "Discord"])

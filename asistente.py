@@ -129,7 +129,8 @@ def best_match(query, items, key=lambda x: x, threshold=0.6):
             s = 1.0
         elif len(q) >= 2 and " " not in q and ini.startswith(q) and len(ini) - len(q) <= 1:
             s = 0.95
-        elif q in name or (len(name) > 3 and name in q):
+        # Only at the start of a word: "que" sits inside "bloquear" and a bare "qué" locked the PC.
+        elif re.search(r"(^|\s)" + re.escape(q), name) or (len(name) > 3 and name in q):
             s = 0.9
         else:
             s = difflib.SequenceMatcher(None, q, name).ratio()
