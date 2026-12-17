@@ -646,7 +646,11 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
     text("disk", bytes(s.disk_total - s.disk_used, true));
     text("vram", s.vram_used ? (s.vram_used / 1073741824).toFixed(1) + (s.vram_total ? "/" + Math.round(s.vram_total / 1073741824) : "") + "G" : "–");
     text("uptime", dur(s.uptime));
-    hist.cpu.push(s.cpu); hist.gpu.push(s.gpu || 0); hist.down.push(s.net_down); hist.up.push(s.net_up);
+    // First reading fills the whole width, so a fresh panel shows level lines instead of a spike at the right edge.
+    var copies = hist.cpu.length ? 1 : HIST;
+    for (var k = 0; k < copies; k++) {
+      hist.cpu.push(s.cpu); hist.gpu.push(s.gpu || 0); hist.down.push(s.net_down); hist.up.push(s.net_up);
+    }
     if (hist.cpu.length > HIST) { hist.cpu.shift(); hist.gpu.shift(); hist.down.shift(); hist.up.shift(); }
     drawChart();
     renderReminders(s);
