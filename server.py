@@ -1562,6 +1562,7 @@ class Voice:
         self.hush = 0  # bumped when the wake word cuts a reply short; the phone stops talking when it changes
         self.clips = collections.OrderedDict()
         self.pc_turn = 0
+        self.talk = 0  # bumped by each PC reply; the sentences left of an older one are dropped
 
     def conversing(self):
         return time.time() < self.conv_until
@@ -1630,13 +1631,16 @@ class Voice:
         STATS.refresh_audio()
         self._log("modo privado %s" % ("activado" if on else "desactivado"))
 
-    def clip(self, reply):
-        """Speaks the reply with the PC's neural voice: {"audio": id, "dur": seconds}, or {} to let the phone use its own."""
+    def _speak(self, text):
         try:
-            made = self.speaker(reply) if self.speaker else None
+            return self.speaker(text) if self.speaker else None
         except Exception as exc:
             self._log("voz: %s" % exc)
-            made = None
+            return None
+
+    def clip(self, reply):
+        """Speaks the reply with the PC's neural voice: {"audio": id, "dur": seconds}, or {} to let the phone use its own."""
+        made = self._speak(reply)
         if not made:
             return {}
         with self.lock:
@@ -1648,24 +1652,55 @@ class Voice:
 
     def say(self, text):
         """Voice for a reply to the microphone. With pc_voice (default) the PC plays it on its own output (the
-        headset) and the event carries no clip, so phone and tablet stay quiet; otherwise the phone fetches the clip."""
-        voice = self.clip(text)
-        if not voice or not CONFIG.get("pc_voice", True):
-            return voice
+        headset) and the event carries no clip, so phone and tablet stay quiet; otherwise the phone fetches the clip.
+        The PC voice goes sentence by sentence: Kokoro needs ~3.5 s for a briefing but ~0.3 s for its first sentence."""
+        import jarvis
+        parts = jarvis.sentences(text)
+        if not CONFIG.get("pc_voice", True) or not parts:
+            return self.clip(text)
+        first = self._speak(parts[0])
+        if not first:
+            return {}
+        with self.lock:
+            self.talk += 1
+            turn, hush = self.talk, self.hush
+        try:
+            self._play(first[0])
+        except (OSError, RuntimeError) as exc:
+            self._log("voz en el PC: %s" % exc)
+            return self.clip(text)
+        if len(parts) > 1:
+            threading.Thread(target=self._say_rest, args=(parts[1:], time.time() + first[1], turn, hush),
+                             daemon=True).start()
+        # Only the first sentence is measured. Scaling it overshot by 4 s on a briefing (a short first sentence carries
+        # proportionally more silence), and the follow-up listening waits that long; Kokoro reads ~16 characters/s.
+        return {"dur": round(first[1] + len(" ".join(parts[1:])) / 16.0, 1), "pc": True}
+
+    def _say_rest(self, parts, free_at, turn, hush):
+        for part in parts:
+            made = self._speak(part)
+            if not made:
+                return
+            time.sleep(max(0.0, free_at - time.time()))
+            with self.lock:
+                if (self.talk, self.hush) != (turn, hush):
+                    return
+            try:
+                self._play(made[0])
+            except (OSError, RuntimeError) as exc:
+                self._log("voz en el PC: %s" % exc)
+                return
+            free_at = time.time() + made[1]
+
+    def _play(self, wav):
         import winsound
         # PlaySound can't play from memory asynchronously, and the file still playing can't be rewritten: alternate.
         with self.lock:
             self.pc_turn ^= 1
             path = os.path.join(BASE, "data", "voz-pc-%d.wav" % self.pc_turn)
-            wav = self.clips[voice["audio"]]
-        try:
-            with open(path, "wb") as f:
-                f.write(wav)
-            winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
-        except (OSError, RuntimeError) as exc:
-            self._log("voz en el PC: %s" % exc)
-            return voice
-        return {"dur": voice["dur"], "pc": True}
+        with open(path, "wb") as f:
+            f.write(wav)
+        winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
 
     def _beep(self, kind):
         # winsound.Beep is a harsh square wave; a soft pre-rendered chime played async costs nothing.

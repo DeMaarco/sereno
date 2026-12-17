@@ -378,6 +378,10 @@ class Listener:
             pass
 
 
+def sentences(text):
+    return [p for p in re.split(r"(?<=[.!?…])\s+", text.strip()) if p]
+
+
 class Speaker:
     """Neural Spanish voice (Kokoro) for the replies. Optional: without the package or the model files the phone falls
     back to its own built-in voice."""
