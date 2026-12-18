@@ -21,6 +21,9 @@ llama diciendo «Jarvis».
 - **Música y vídeo:** pone en Spotify una canción, un artista o una lista tuya por su nombre, y el último vídeo de un
   canal de YouTube.
 - **El PC:** volumen, ventanas, notificaciones de Windows, recordatorios, apagado programado y búsqueda de archivos.
+- **Manejar programas por voz:** «en Configuración ve a Bluetooth» o «en Spotify activa el aleatorio». Lee los botones,
+  pestañas y campos de la ventana con UI Automation y los pulsa sin mover tu ratón. Antes de enviar, borrar, comprar o
+  cerrar te pregunta. Nunca lee ni rellena contraseñas. La idea viene de Freefall.
 - **Panel web y tablet:** botones, estado y conversación desde el móvil o una tablet de la red local, protegidos con PIN.
 
 ## Cómo funciona
@@ -173,6 +176,7 @@ Empieza con «Jarvis» y después la orden. Si te está respondiendo y quieres c
 | Calendario | «Apúntame el dentista el martes a las 5», «el viernes cena con Ana» |
 | Discord | «Silénciame en Discord», «ensordéceme» |
 | El PC | «Sube el volumen», «cierra Discord», «minimiza todo», «¿cómo va el PC?» |
+| Manejar un programa | «En Configuración ve a Bluetooth», «en Spotify activa el aleatorio», «dale a aceptar» |
 | Archivos | «Busca el PDF del contrato», «¿qué hay en Descargas?» |
 | Memoria | «Recuerda que juego los martes», «olvida eso» |
 | Irse a dormir | «Buenas noches»: pregunta si apaga el PC y te deja 15 s para cancelar |
@@ -207,6 +211,7 @@ Cada orden sigue este camino:
 | `recordatorios.py` | Alarmas y recordatorios, guardados en disco |
 | `memoria.py` | Lo que le pides que recuerde, en SQLite |
 | `notificaciones.py` | Lee las notificaciones de Windows |
+| `pantalla.py` | Maneja la ventana de un programa con UI Automation, paso a paso, con Claude decidiendo los pasos |
 | `ventanas.py`, `archivos.py`, `tiempo.py` | Ventanas, archivos y el tiempo (Open-Meteo, sin clave) |
 | `mcp_sereno.py` | Servidor MCP para que Claude Code u otros agentes usen Sereno |
 | `web/` | La página del panel y la de la tablet |
@@ -228,4 +233,6 @@ Cada orden sigue este camino:
 
 - El audio y los correos se procesan en tu PC.
 - A Claude solo le llega el texto de la orden y el contexto que necesita, y solo cuando hace falta internet o mientras juegas. Nunca el audio ni tus correos.
+- Cuando le pides manejar un programa, Claude recibe los nombres y textos de los controles de esa ventana, sin
+  capturas de pantalla y sin el contenido de los campos de contraseña. Decide Claude y no el modelo local porque qwen3.5:9b, al pedirle «busca modo oscuro» en Configuración, aplicó el tema oscuro las dos veces que se probó.
 - `data/`, `panel-config.json` y `models/` están en `.gitignore`.

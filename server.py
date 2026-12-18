@@ -26,6 +26,7 @@ import correo
 import memoria
 import musica
 import notificaciones
+import pantalla
 import partida
 import recordatorios
 import tiempo
@@ -1260,6 +1261,10 @@ def execute(intent):
         say = notificaciones.spoken_summary(notificaciones.read())
     elif do in ("mail", "applications"):
         say = mail_say(do)
+    elif do == "screen":
+        say, token = screen_task(intent)
+        if token:
+            extra["confirm"] = token
     elif do == "hush":
         # The wake word already cut the reply; what was waiting for a yes is dropped too, and nothing is said.
         VOICE._cut("callado por voz")
@@ -1270,6 +1275,30 @@ def execute(intent):
         say = ("Modo privado: micrófono apagado y no escucho nada. Para volver, toca el candado del panel."
                if intent["on"] else "Modo privado desactivado. Vuelvo a escucharte.")
     return dict({"reply": say or "Hecho.", "ok": True}, **extra)
+
+
+def screen_task(intent):
+    """Runs the on-screen agent; when it stops before a step it cannot undo, parks the rest for the user's yes.
+    Returns (spoken reply, confirmation token or None)."""
+    hwnd = intent.get("hwnd")
+    if not hwnd or not pantalla.user32.IsWindow(hwnd):
+        hwnd = pantalla.find_window(intent.get("name"))
+    if not hwnd:
+        return ("No veo ninguna ventana de %s abierta." % intent["name"] if intent.get("name")
+                else "Dime en qué programa lo hago."), None
+    try:
+        out = pantalla.run(intent["goal"], BRAIN.decide, pantalla.UIABackend(hwnd, type_text),
+                           history=intent.get("history"), approved=intent.get("approved"))
+    except Exception as exc:
+        VOICE._log("pantalla: %s" % exc)
+        return "No he podido hacerlo en la pantalla.", None
+    if not out.get("pending"):
+        return out["say"], None
+    token = secrets.token_urlsafe(12)
+    PENDING.update(token=token, until=time.time() + 60,
+                   intent={"do": "screen", "goal": intent["goal"], "name": intent.get("name"), "hwnd": hwnd,
+                           "history": out["pending"]["history"], "approved": out["pending"]["step"]})
+    return out["say"], token
 
 
 def park_intent(intent):
@@ -1890,7 +1919,7 @@ CALENDAR = calendario.Calendar(os.path.join(BASE, "data", "icloud.json"),
                               os.path.join(BASE, "data", "icloud-cache.json"))
 REMINDERS = recordatorios.Reminders(on_fire=ring_alarm, path=os.path.join(BASE, "data", "recordatorios.json"))
 VOICE = Voice()
-BRAIN = cerebro.Brain(CONFIG.get("claude_model", "claude-haiku-5-5"), lambda intent: execute(intent)["reply"],
+BRAIN = cerebro.Brain(CONFIG.get("claude_model", "claude-haiku-5-5"), execute,
                       park_intent, confirm_pending, VOICE._log,
                       os.path.join(BASE, "data", "claude-cwd"),
                       memory=memoria.Memory(os.path.join(BASE, "data", "memoria.db")),

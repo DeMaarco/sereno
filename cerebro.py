@@ -57,6 +57,7 @@ Herramientas:
 - buscar_archivo: nombre (o parte) de un archivo o carpeta; el panel lee dónde está.
 - abrir_programa: nombre de un programa instalado (Photoshop, OBS, Word, la calculadora...). Para juegos usa lanzar_juego.
 - abrir_web: abre una web en el navegador. consulta = su dirección si la sabes ("netflix.com", "mail.google.com" para "mi correo" si no sabes cuál usa) o el nombre del sitio. Úsalo para webs y servicios online (Netflix, Twitch, el correo, una tienda...) salvo que diga que es un programa.
+- en_pantalla: maneja la ventana de un programa pulsando sus botones, pestañas y menús o escribiendo en sus campos, para lo que ninguna otra herramienta hace ("en Spotify activa el aleatorio", "en Configuración ve a Bluetooth", "dale a aceptar"). texto = lo que hay que conseguir, con sus palabras; nombre = el programa donde hacerlo si lo dice, también Configuración o el Explorador ("en Configuración ve a Bluetooth": texto "ve a Bluetooth", nombre "Configuración"); null si no lo dice: se usa la ventana que tiene delante. Deja "respuesta" vacía: el panel dice el resultado.
 - ventana: accion = minimizar_todo (también "enséñame el escritorio") | restaurar_todo | cerrar | minimizar | maximizar | enfocar ("ponme Discord delante"), nombre = el programa (Chrome, Discord, Spotify...; null con minimizar_todo y restaurar_todo). Cerrar es como pulsar la X: el programa puede pedir guardar.
 - recordar: texto = el dato en una frase corta en tercera persona ("Su ciudad es Valencia", "Prefiere la música baja por la noche"), tipo = identidad | preferencia | hecho | proyecto | procedimiento. Úsalo solo cuando te pida que recuerdes algo o te cuente un dato nuevo sobre él que siga siendo verdad mañana; nunca para contestar una pregunta ni para repetir algo que ya sabes. Si contradice algo de "Lo que sabes del usuario", primero usa olvidar con el dato viejo.
 - olvidar: texto = lo que hay que olvidar, con sus palabras clave.
@@ -70,13 +71,13 @@ FILE_TOOLS = ["crear_carpeta", "crear_archivo", "abrir_ruta", "listar_carpeta", 
               "abrir_programa"]
 FIXED_TOOLS = ["volumen_general", "musica", "poner_musica", "poner_video", "microfono", "recordatorio", "cancelar_recordatorios", "escribir_texto",
                "buscar", "estado_pc", "apagar_en", "confirmar_pendiente", "buenas_noches", "recordar",
-               "olvidar", "abrir_web", "ventana", "modo_privado", "notificaciones", "correo", "tiempo", "buenos_dias", "crear_evento", "discord"] + FILE_TOOLS
+               "olvidar", "abrir_web", "ventana", "modo_privado", "notificaciones", "correo", "tiempo", "buenos_dias", "crear_evento", "discord", "en_pantalla"] + FILE_TOOLS
 DISCORD_ACTIONS = ["microfono", "ensordecer"]
 WINDOW_ACTIONS = ["minimizar_todo", "restaurar_todo", "cerrar", "minimizar", "maximizar", "enfocar"]
 MEMORY_KINDS = ["identidad", "preferencia", "hecho", "proyecto", "procedimiento"]
 # Tools whose output carries information the user asked for, so it is spoken even when Claude wrote a reply.
 SPOKEN_TOOLS = {"estado_pc", "listar_carpeta", "buscar_archivo", "poner_musica", "poner_video", "notificaciones",
-                "correo", "tiempo", "buenos_dias", "crear_evento"}
+                "correo", "tiempo", "buenos_dias", "crear_evento", "en_pantalla"}
 
 
 def _null_or(schema):
@@ -150,7 +151,7 @@ TOOL_FIELDS = {
     "microfono": ["silenciar"], "modo_privado": ["silenciar"], "recordatorio": ["segundos", "hora", "texto"],
     "escribir_texto": ["texto"], "buscar": ["donde", "consulta"], "apagar_en": ["segundos"],
     "buenas_noches": ["segundos"], "recordar": ["texto", "tipo"], "olvidar": ["texto"], "abrir_web": ["consulta"],
-    "ventana": [("accion", WINDOW_ACTIONS), "nombre"], "crear_carpeta": ["ruta"], "crear_archivo": ["ruta", "texto"],
+    "ventana": [("accion", WINDOW_ACTIONS), "nombre"], "en_pantalla": ["texto", "nombre"], "crear_carpeta": ["ruta"], "crear_archivo": ["ruta", "texto"],
     "abrir_ruta": ["ruta"], "listar_carpeta": ["ruta"], "mover": ["ruta", "destino"], "papelera": ["ruta"],
     "buscar_archivo": ["nombre"], "abrir_programa": ["nombre"], "salida_audio": ["dispositivo"],
     "volumen_app": ["app", "nivel", "cambio", "silenciar"], "lanzar_juego": ["juego"], "boton_panel": ["id"],
@@ -328,6 +329,10 @@ def to_intent(name, args, ctx, now=None):
         return {"do": "private", "on": args.get("silenciar") is not False}
     if name == "ventana":
         return {"do": "window", "action": args["accion"], "name": args.get("nombre")}
+    if name == "en_pantalla":
+        if not args.get("texto"):
+            raise ValueError("en_pantalla sin objetivo")
+        return {"do": "screen", "goal": args["texto"][:300], "name": args.get("nombre")}
     if name == "cancelar_recordatorios":
         return {"do": "cancel_reminders"}
     if name == "escribir_texto":
@@ -399,8 +404,8 @@ def is_question(text):
 class Brain:
     def __init__(self, model, run_intent, park, confirm_pending, log, workdir, timeout=60, memory=None,
                  local_model=None, use_local=lambda: True, ollama="http://127.0.0.1:11434"):
-        """run_intent(intent) -> reply text; park(intent) -> confirmation token if the intent must wait for the
-        user's yes, else None; confirm_pending() -> reply text; memory: memoria.Memory or None.
+        """run_intent(intent) -> reply text, or execute()'s {"reply", "confirm"?}; park(intent) -> confirmation token
+        if the intent must wait for the user's yes, else None; confirm_pending() -> reply text; memory: memoria.Memory or None.
         local_model: Ollama model tried before Claude whenever use_local() says the GPU is free."""
         self.model, self.workdir, self.timeout, self.memory = model, workdir, timeout, memory
         self.local_model, self.use_local, self.ollama = local_model, use_local, ollama
@@ -427,6 +432,11 @@ class Brain:
         if data.get("is_error") or not isinstance(data.get("structured_output"), dict):
             raise RuntimeError("%s: %s" % (data.get("subtype"), str(data.get("result"))[:300]))
         return data
+
+    def decide(self, system, schema, prompt):
+        """One structured answer for the on-screen agent (pantalla.py). Always Claude: asked to search for "modo
+        oscuro" in Settings, qwen3.5:9b applied the dark theme 2 times out of 2; Claude searched."""
+        return self._call(system, schema, prompt)["structured_output"]
 
     def _call_local(self, system, schema, prompt):
         body = {"model": self.local_model, "stream": False, "think": False, "format": schema,
@@ -600,7 +610,13 @@ class Brain:
                     elif intent.get("do") == "event":
                         outputs.append(intent["confirm"])
                 else:
-                    outputs.append(self.run_intent(intent) or "")
+                    out = self.run_intent(intent) or ""
+                    # The on-screen agent may stop halfway to ask before a step it cannot undo.
+                    if isinstance(out, dict):
+                        if out.get("confirm"):
+                            pending["token"] = out["confirm"]
+                        out = out.get("reply") or ""
+                    outputs.append(out)
             return " ".join(o for o in outputs if o), False
         except Exception as exc:
             self.log("claude: fallo en %s %s: %s" % (name, args, exc))

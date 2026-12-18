@@ -1,0 +1,346 @@
+"""On-screen agent ("en Spotify activa el aleatorio"): drives an app's window through UI Automation, step by step.
+
+Idea taken from Freefall. The model never sees the screen: each turn it gets the window's controls as a numbered table
+(#id, role, name) and answers with one step. The step runs on the control itself (Invoke, Toggle, Select...), so the
+user's mouse stays put, and the table is read again. Password fields are listed without their value and never typed
+into. A step that cannot be undone (send, delete, buy, close...) stops the run and waits for the user's yes."""
+import ctypes
+import re
+import time
+import unicodedata
+
+MAX_STEPS = 20
+MAX_ELEMENTS = 150
+KEYS = {"enter": 0x0D, "escape": 0x1B, "tab": 0x09, "abajo": 0x28, "arriba": 0x26}
+
+# UIA_*ControlTypeId -> role the model reads. Plain text goes in too: it is how the model sees a result or a dialog's
+# message. Panes, groups and images are left out.
+ROLES = {50000: "botón", 50031: "botón", 50002: "casilla", 50003: "desplegable", 50004: "campo", 50005: "enlace",
+         50007: "elemento", 50024: "elemento", 50029: "celda", 50011: "menú", 50013: "opción", 50019: "pestaña",
+         50015: "deslizador", 50020: "texto"}
+
+RISKY = re.compile(r"\b(enviar|envia|send|borrar|borra|eliminar|elimina|delete|suprimir|remove|quitar|comprar|compra"
+                   r"|buy|pagar|paga|pay|checkout|tramitar|pedido|order|cerrar|cierra|close|salir|exit|quit"
+                   r"|desinstalar|uninstall|publicar|publish|post|postear|tweet|vaciar|formatear|restablecer|reset"
+                   r"|sign out|log ?out)\b")
+# Enter after typing in one of these only searches or navigates; after typing anywhere else it may send a message.
+SEARCHY = re.compile(r"\b(buscar|busca|busqueda|search|direccion|address|url|filtro|filter|ir a|go to)\b")
+
+SYSTEM = """Manejas una ventana de Windows en nombre del usuario. Recibes lo que quiere conseguir, los pasos que ya has dado y lo que hay ahora en la ventana, uno por línea: tipo «nombre» (los campos llevan = su texto actual).
+
+Primero, en "falta", di qué queda por hacer mirando la lista: los textos muestran el estado real (un resultado, un mensaje), no lo que crees haber hecho. Luego, en "pasos", escribe en orden los pasos que faltan y que puedes hacer con lo que ves ahora (hasta 8). Cada paso es uno de estos:
+- pulsar: control = el nombre del botón, pestaña, casilla, elemento o enlace, copiado de la lista.
+- escribir: control = el nombre de un campo, texto = lo que hay que poner en él (sustituye lo que tenga).
+- tecla: texto = enter | escape | tab | abajo | arriba (por ejemplo enter tras escribir en un buscador). control = null.
+Haz exactamente lo que pide y nada más: si pide ir a un sitio, abrir algo o buscar algo, no cambies ningún ajuste ni elijas ninguna opción por tu cuenta.
+Si un paso abre algo nuevo (un menú, otra página), para ahí: volverás a ver la ventana.
+Si la lista muestra que el objetivo ya está cumplido, deja "pasos" vacío y en "frase" díselo al usuario en una frase corta, de tú ("Listo, ya estás en Sonido."). Si no se puede hacer con lo que hay, deja "pasos" vacío y en "frase" dile por qué en una frase corta. Mientras queden pasos, "frase" no se lee: déjala vacía."""
+
+
+def schema(elements):
+    """Output schema for this turn. "control" may only be a name in the window right now: with numbered ids
+    qwen3.5:9b pressed the wrong one ("#23" for «Es igual a»); copying a name it just wrote about, it does not.
+    "falta" goes before the steps so the model says what is left before it picks. It writes every step it can see
+    at once, as Freefall's planner does: asked for one step at a time it lost the order ("7 por 8" began with
+    «Multiplicar por») and spent a model call, ~2 s, per button."""
+    names = [e["label"] for e in elements]
+    step = {"type": "object", "properties": {
+        "accion": {"type": "string", "enum": ["pulsar", "escribir", "tecla"]},
+        "control": {"anyOf": [{"type": "string", "enum": names}, {"type": "null"}]},
+        "texto": {"anyOf": [{"type": "string"}, {"type": "null"}]}},
+        "required": ["accion", "control", "texto"], "additionalProperties": False}
+    return {"type": "object", "properties": {
+        "falta": {"type": "string"}, "pasos": {"type": "array", "items": step, "maxItems": 8},
+        "frase": {"type": "string"}},
+        "required": ["falta", "pasos", "frase"], "additionalProperties": False}
+
+
+def label(elements):
+    """Gives each element a unique label: its name, numbered when several share it ("Cerrar (2)")."""
+    seen = {}
+    for e in elements:
+        base = e["name"][:60] or "%s sin nombre" % e["role"]
+        seen[base] = seen.get(base, 0) + 1
+        e["label"] = base if seen[base] == 1 else "%s (%d)" % (base, seen[base])
+    return elements
+
+
+class Stale(Exception):
+    """The control changed between reading the table and acting on it."""
+
+
+def norm(text):
+    text = unicodedata.normalize("NFD", (text or "").lower())
+    return re.sub(r"\s+", " ", "".join(c for c in text if unicodedata.category(c) != "Mn")).strip()
+
+
+def table(title, elements):
+    lines = ["Ventana: %s" % (title or "(sin título)")]
+    for e in elements:
+        line = "%s «%s»" % (e["role"], e["label"])
+        if e["role"] == "campo" and not e.get("password"):
+            line += " = «%s»" % (e.get("value") or "")[:40]
+        elif e.get("password"):
+            line += " (contraseña)"
+        if e.get("state"):
+            line += " (%s)" % e["state"]
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def describe(step, element=None):
+    if step["accion"] == "tecla":
+        return "tecla %s" % step.get("texto")
+    what = "%s «%s»" % (element["role"], element["label"]) if element else "«%s»" % step.get("control")
+    return ("escribir «%s» en %s" % (step.get("texto"), what) if step["accion"] == "escribir"
+            else "pulsar %s" % what)
+
+
+def risk(step, element, history):
+    """Spoken question when the step cannot be undone, else None."""
+    if step["accion"] == "pulsar" and RISKY.search(norm(element["name"])):
+        return "Voy a pulsar «%s». ¿Lo hago?" % element["name"]
+    if step["accion"] == "tecla" and step.get("texto") == "enter":
+        typed = next((h for h in reversed(history) if h["accion"] == "escribir"), None)
+        if not typed or not SEARCHY.search(norm(typed["control"])):
+            return "Voy a pulsar Intro, y eso puede enviarlo. ¿Lo hago?"
+    return None
+
+
+def check(step, elements):
+    """The element the step acts on, or a reason to refuse it."""
+    if step["accion"] == "tecla":
+        return (None, None) if step.get("texto") in KEYS else (None, "esa tecla no la conozco")
+    element = next((e for e in elements if e["label"] == step.get("control")), None)
+    if not element:
+        return None, "no está en la ventana"
+    if step["accion"] == "escribir":
+        if element["role"] != "campo":
+            return None, "solo se escribe en un campo"
+        if element.get("password"):
+            return None, "no escribo en campos de contraseña"
+        if not step.get("texto"):
+            return None, "falta el texto"
+    return element, None
+
+
+def prompt(goal, history, title, elements):
+    done = "\n".join("- %s" % h["text"] for h in history) or "- ninguno"
+    return "Objetivo: %s\nPasos dados:\n%s\n\n%s" % (goal, done, table(title, elements))
+
+
+def _step(step):
+    return {"accion": step["accion"], "control": step.get("control"), "texto": step.get("texto")}
+
+
+def run(goal, decide, backend, history=None, approved=None, max_steps=MAX_STEPS):
+    """decide(system, schema, prompt) -> {"falta", "pasos", "frase"}; backend: read() -> (title, elements),
+    act(element, step). approved: a step the user said yes to, run first. Returns {"say"}, or {"say", "pending"} to
+    wait for a yes: pending holds the step and the history, which is what run() needs to carry on after the yes."""
+    history = list(history or [])
+    if approved:
+        _, elements = backend.read()
+        element, refused = check(approved, label(elements))
+        if refused:
+            return {"say": "«%s» ya no está en la pantalla." % approved.get("control")}
+        backend.act(element, approved)
+        history.append(dict(_step(approved), text=describe(approved, element)))
+    turns = 0
+    while len(history) < max_steps and turns < max_steps:
+        turns += 1
+        title, elements = backend.read()
+        if not elements:
+            return {"say": "No veo ningún control en esa ventana; con ese programa no puedo."}
+        label(elements)
+        plan = decide(SYSTEM, schema(elements), prompt(goal, history, title, elements))
+        if not plan.get("pasos"):
+            return {"say": plan.get("frase") or "Hecho."}
+        for step in plan["pasos"]:
+            element, refused = check(step, elements)
+            text = describe(step, element)
+            if refused:
+                history.append(dict(_step(step), text="%s: rechazado, %s" % (text, refused)))
+                break
+            question = risk(step, element, history)
+            if question:
+                return {"say": question, "pending": {"step": _step(step), "history": history}}
+            try:
+                backend.act(element, step)
+            except Stale:
+                history.append(dict(_step(step), text="%s: la ventana cambió antes de tocarlo" % text))
+                break
+            except RuntimeError as exc:
+                history.append(dict(_step(step), text="%s: %s" % (text, exc)))
+                break
+            history.append(dict(_step(step), text=text))
+            if len(history) >= max_steps:
+                break
+        if len(history) >= 3 and len({h["text"] for h in history[-3:]}) == 1:
+            return {"say": "Me he quedado atascado repitiendo %s." % history[-1]["text"]}
+    return {"say": "No he podido terminarlo."}
+
+
+user32 = ctypes.windll.user32 if hasattr(ctypes, "windll") else None
+
+
+def find_window(name, panel_titles=("panel",)):
+    """hwnd of the spoken app, or of the window in front when no app is named. Never the panel's own window."""
+    import ventanas
+    if name:
+        windows = ventanas.list_windows()
+        hwnds = ventanas.match_windows(name, windows)
+        if not hwnds:
+            return None
+        # A Store app's process window (SystemSettings) is an empty shell; its controls hang from the
+        # ApplicationFrameHost window with the same title.
+        title = next(w[1] for w in windows if w[0] == hwnds[0])
+        return next((w[0] for w in windows if w[2].lower() == "applicationframehost" and w[1] == title), hwnds[0])
+    hwnd = user32.GetForegroundWindow()
+    buf = ctypes.create_unicode_buffer(256)
+    user32.GetWindowTextW(hwnd, buf, 256)
+    title = norm(buf.value)
+    return None if not hwnd or any(title == t or title.startswith(t + " -") for t in panel_titles) else hwnd
+
+
+class UIABackend:
+    """Reads and acts on one top-level window through UI Automation (comtypes)."""
+
+    def __init__(self, hwnd, type_text):
+        import comtypes
+        import comtypes.client
+        try:
+            comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+        except OSError:
+            pass  # this thread already joined COM in another mode; UIA works from either
+        comtypes.client.GetModule("UIAutomationCore.dll")
+        from comtypes.gen import UIAutomationClient as uia
+        self.uia, self.hwnd, self.type_text = uia, hwnd, type_text
+        self.auto = comtypes.client.CreateObject(uia.CUIAutomation, interface=uia.IUIAutomation)
+        self.root = self.auto.ElementFromHandle(hwnd)
+        # Store apps behind other windows are suspended and show no controls until they are in front.
+        self.front()
+
+    def front(self):
+        if user32.IsIconic(self.hwnd):
+            user32.ShowWindow(self.hwnd, 9)
+        user32.SetForegroundWindow(self.hwnd)
+        time.sleep(0.15)
+        return user32.GetForegroundWindow() == self.hwnd
+
+    def read(self):
+        import _ctypes
+        for attempt in range(3):
+            try:
+                return self._read()
+            except _ctypes.COMError:
+                # The window changed while it was being read (a page loading); a moment later it reads fine.
+                time.sleep(0.5)
+        return self.root.CurrentName, []
+
+    def _read(self):
+        u = self.uia
+        req = self.auto.CreateCacheRequest()
+        for prop in (u.UIA_NamePropertyId, u.UIA_ControlTypePropertyId, u.UIA_IsEnabledPropertyId,
+                     u.UIA_IsPasswordPropertyId, u.UIA_SelectionItemIsSelectedPropertyId,
+                     u.UIA_ToggleToggleStatePropertyId):
+            req.AddProperty(prop)
+        cond = self.auto.CreateAndCondition(
+            self.auto.ControlViewCondition, self.auto.CreatePropertyCondition(u.UIA_IsOffscreenPropertyId, False))
+        found = self.root.FindAllBuildCache(u.TreeScope_Descendants, cond, req)
+        elements = []
+        for i in range(found.Length if found else 0):
+            el = found.GetElement(i)
+            role = ROLES.get(el.CachedControlType)
+            name = (el.CachedName or "").strip()
+            if not role or not el.CachedIsEnabled or (not name and role != "campo"):
+                continue
+            item = {"role": role, "name": name, "password": bool(el.CachedIsPassword),
+                    "ct": el.CachedControlType, "el": el}
+            if role == "campo" and not item["password"]:
+                item["value"] = self._value(el)
+            # Which menu entry is selected is how the model knows the page it is on; without it qwen3.5:9b kept
+            # pressing «Bluetooth y dispositivos» while already there.
+            state = self._state(el)
+            if state:
+                item["state"] = state
+            elements.append(item)
+            if len(elements) >= MAX_ELEMENTS:
+                break
+        return self.root.CurrentName, elements
+
+    def _state(self, el):
+        u = self.uia
+        try:
+            toggle = el.GetCachedPropertyValue(u.UIA_ToggleToggleStatePropertyId)
+            if toggle in (0, 1) and el.CachedControlType != 50007:
+                return "activado" if toggle else "desactivado"
+            if el.GetCachedPropertyValue(u.UIA_SelectionItemIsSelectedPropertyId) is True:
+                return "seleccionado"
+        except Exception:
+            pass
+        return None
+
+    def _pattern(self, el, pattern_id, iface):
+        ptr = el.GetCurrentPattern(pattern_id)
+        return ptr.QueryInterface(iface) if ptr else None
+
+    def _value(self, el):
+        try:
+            pat = self._pattern(el, self.uia.UIA_ValuePatternId, self.uia.IUIAutomationValuePattern)
+            return pat.CurrentValue if pat else ""
+        except Exception:
+            return ""
+
+    def act(self, element, step):
+        u = self.uia
+        if step["accion"] == "tecla":
+            if not self.front():
+                raise RuntimeError("no he podido poner la ventana delante")
+            _press(KEYS[step["texto"]])
+            time.sleep(0.5)
+            return
+        el = element["el"]
+        try:
+            if el.CurrentName.strip() != element["name"] or el.CurrentControlType != element["ct"]:
+                raise Stale()
+        except Stale:
+            raise
+        except Exception:
+            raise Stale()
+        if step["accion"] == "escribir":
+            if el.CurrentIsPassword:
+                raise Stale()
+            if self.front():
+                el.SetFocus()
+                _press(0x41, ctrl=True)
+                self.type_text(step["texto"])
+            else:
+                self._pattern(el, u.UIA_ValuePatternId, u.IUIAutomationValuePattern).SetValue(step["texto"])
+        else:
+            self._press_element(el)
+        time.sleep(0.6)
+
+    def _press_element(self, el):
+        u = self.uia
+        # The default action goes before Select: a Settings menu entry only gets highlighted by Select, while its
+        # default action ("doble clic") opens the page, as clicking it does.
+        for pid, iface, call in ((u.UIA_InvokePatternId, u.IUIAutomationInvokePattern, "Invoke"),
+                                 (u.UIA_TogglePatternId, u.IUIAutomationTogglePattern, "Toggle"),
+                                 (u.UIA_LegacyIAccessiblePatternId, u.IUIAutomationLegacyIAccessiblePattern,
+                                  "DoDefaultAction"),
+                                 (u.UIA_SelectionItemPatternId, u.IUIAutomationSelectionItemPattern, "Select"),
+                                 (u.UIA_ExpandCollapsePatternId, u.IUIAutomationExpandCollapsePattern, "Expand")):
+            pat = self._pattern(el, pid, iface)
+            if pat and (call != "DoDefaultAction" or pat.CurrentDefaultAction):
+                getattr(pat, call)()
+                return
+        raise RuntimeError("ese control no se deja pulsar")
+
+
+def _press(vk, ctrl=False):
+    if ctrl:
+        user32.keybd_event(0x11, 0, 0, 0)
+    user32.keybd_event(vk, 0, 0, 0)
+    user32.keybd_event(vk, 0, 2, 0)
+    if ctrl:
+        user32.keybd_event(0x11, 0, 2, 0)
