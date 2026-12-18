@@ -200,6 +200,21 @@ def start_menu_programs():
     return apps
 
 
+def app_named(spoken, programs):
+    """Installed app called exactly what the user said ("WhatsApp", "WhatsApp de escritorio"), or None. Only exact
+    names: a site said by name opens its app when there is one, an address or a near miss stays in the browser."""
+    if re.search(r"[./]", spoken or ""):
+        return None
+
+    def key(text):
+        text = unicodedata.normalize("NFD", text.lower())
+        text = "".join(c for c in text if unicodedata.category(c) != "Mn")
+        text = re.sub(r"\b(de escritorio|la app de|app de|la aplicacion de|aplicacion de|app)\b", " ", text)
+        return re.sub(r"[^a-z0-9]", "", text)
+    wanted = key(spoken)
+    return next((name for name in programs if wanted and key(name) == wanted), None)
+
+
 def open_program(nombre, best_match):
     programs = start_menu_programs()
     name = best_match(nombre or "", list(programs), threshold=0.6)

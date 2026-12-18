@@ -1239,10 +1239,24 @@ def execute(intent):
         say = say or ("Buenas noches. Apago el PC en %s; si no quieres, dale a cancelar." % asistente.human_time(secs)
                       if secs else "Buenas noches. He pausado la música y apagado la pantalla.")
     elif do == "files":
-        say = archivos.run(intent["op"], intent, asistente.best_match)
+        try:
+            say = archivos.run(intent["op"], intent, asistente.best_match)
+        except ValueError:
+            site = ventanas.SITES.get(ventanas.norm(intent.get("nombre")))
+            if intent["op"] != "abrir_programa" or not site:
+                raise
+            os.startfile(site)
+            say = "No tienes %s instalado; te abro la web." % intent["nombre"]
     elif do == "web":
-        os.startfile(ventanas.web_url(intent["site"]))
-        say = say or "Abriendo %s." % intent["site"]
+        try:
+            app = archivos.app_named(intent["site"], archivos.start_menu_programs())
+        except (OSError, ValueError, subprocess.SubprocessError):
+            app = None
+        if app:
+            say = archivos.open_program(app, asistente.best_match)
+        else:
+            os.startfile(ventanas.web_url(intent["site"]))
+            say = say or "Abriendo %s." % intent["site"]
     elif do == "window":
         say = ventanas.run(intent["action"], intent.get("name"))
     elif do == "weather":
@@ -1283,6 +1297,12 @@ def screen_task(intent):
     hwnd = intent.get("hwnd")
     if not hwnd or not pantalla.user32.IsWindow(hwnd):
         hwnd = pantalla.find_window(intent.get("name"))
+        # "Abre WhatsApp y escríbele a Paco": the app was launched a moment ago and its window may not be there yet.
+        for _ in range(16 if intent.get("name") else 0):
+            if hwnd:
+                break
+            time.sleep(0.5)
+            hwnd = pantalla.find_window(intent.get("name"))
     if not hwnd:
         return ("No veo ninguna ventana de %s abierta." % intent["name"] if intent.get("name")
                 else "Dime en qué programa lo hago."), None
@@ -1502,7 +1522,13 @@ def situation():
         device = next((d["label"] for d in output_devices() if d.get("default")), None)
     except Exception:
         device = None
-    line = cerebro.situation_line(s, s.get("playing"), s.get("reminders"), device, city=CONFIG.get("ciudad"))
+    try:
+        hwnd = pantalla.find_window(None)
+        front = pantalla.window_title(hwnd) if hwnd else None
+    except OSError:
+        front = None
+    line = cerebro.situation_line(s, s.get("playing"), s.get("reminders"), device, city=CONFIG.get("ciudad"),
+                                  front=front)
     game = SESSIONS.situation()
     return line + "; " + game if game else line
 
@@ -1612,7 +1638,7 @@ class Voice:
         except Exception:
             games = ""
         return ("Jarvis, ¿qué hora es? Sube el volumen. Volumen al 30. Siguiente canción. Pon los auriculares. "
-                "Abre Discord. Juega al %s. Recuérdame en 10 minutos la pizza." % games)
+                "Abre Discord. Abre WhatsApp y mándale un mensaje. Juega al %s. Recuérdame en 10 minutos la pizza." % games)
 
     def start(self):
         import jarvis
@@ -1805,6 +1831,8 @@ class Voice:
             # Silence ends the conversation, like hanging up; only a wake word that led nowhere deserves the beep.
             self.conv_until = 0.0
             if followup:
+                # Logged so a "sí" that never reached the brain (after «¿Lo hago?») shows up in voz.log.
+                self._log("seguimiento: no oí nada")
                 return
         self._log("activado pero no entendí nada")
         self._beep("miss")

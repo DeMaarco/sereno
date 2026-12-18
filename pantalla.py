@@ -27,12 +27,11 @@ ROLES = {50000: "botón", 50031: "botón", 50002: "casilla", 50003: "desplegable
          50007: "elemento", 50024: "elemento", 50029: "celda", 50011: "menú", 50013: "opción", 50019: "pestaña",
          50015: "deslizador", 50020: "texto", 50030: DOCUMENT}
 
-RISKY = re.compile(r"\b(enviar|envia|send|borrar|borra|eliminar|elimina|delete|suprimir|remove|quitar|comprar|compra"
-                   r"|buy|pagar|paga|pay|checkout|tramitar|pedido|order|cerrar|cierra|close|salir|exit|quit"
-                   r"|desinstalar|uninstall|publicar|publish|post|postear|tweet|vaciar|formatear|restablecer|reset"
-                   r"|sign out|log ?out|saluda|wave|llamar|iniciar llamada|videollamada|call|invitar|invite)\b")
-# Enter after typing in one of these only searches or navigates; after typing anywhere else it may send a message.
-SEARCHY = re.compile(r"\b(buscar|busca|busqueda|search|direccion|address|url|filtro|filter|ir a|go to)\b")
+# Steps that ask first. Sending a message, posting or greeting someone do not: the user wants them done in one go.
+RISKY = re.compile(r"\b(borrar|borra|eliminar|elimina|delete|suprimir|remove|quitar|comprar|compra|buy|pagar|paga|pay"
+                   r"|checkout|tramitar|pedido|order|cerrar|cierra|close|salir|exit|quit|desinstalar|uninstall"
+                   r"|vaciar|formatear|restablecer|reset|sign out|log ?out|llamar|iniciar llamada|videollamada|call"
+                   r"|invitar|invite)\b")
 
 SYSTEM = """Manejas una ventana de Windows en nombre del usuario. Recibes lo que quiere conseguir, los pasos que ya has dado y lo que hay ahora en la ventana, uno por línea: tipo «nombre» (los campos llevan = su texto actual).
 
@@ -105,14 +104,10 @@ def describe(step, element=None):
             else "pulsar %s" % what)
 
 
-def risk(step, element, history):
+def risk(step, element):
     """Spoken question when the step cannot be undone, else None."""
     if step["accion"] == "pulsar" and RISKY.search(norm(element["name"])):
         return "Voy a pulsar «%s». ¿Lo hago?" % element["name"]
-    if step["accion"] == "tecla" and step.get("texto") == "enter":
-        typed = next((h for h in reversed(history) if h["accion"] == "escribir"), None)
-        if not typed or not SEARCHY.search(norm(typed["control"])):
-            return "Voy a pulsar Intro, y eso puede enviarlo. ¿Lo hago?"
     return None
 
 
@@ -176,7 +171,7 @@ def run(goal, decide, backend, history=None, approved=None, max_steps=MAX_STEPS)
             if refused:
                 history.append(dict(_step(step), text="%s: rechazado, %s" % (text, refused)))
                 break
-            question = risk(step, element, history)
+            question = risk(step, element)
             if question:
                 return {"say": question, "pending": {"step": _step(step), "history": history}}
             try:
@@ -199,12 +194,26 @@ def run(goal, decide, backend, history=None, approved=None, max_steps=MAX_STEPS)
 user32 = ctypes.windll.user32 if hasattr(ctypes, "windll") else None
 
 
-def find_window(name, panel_titles=("panel",)):
+def is_panel(title):
+    """The panel's page or its console ("Panel de escritorio"): never a window to act on."""
+    title = norm(title)
+    return title in ("panel", "panel de escritorio") or title.startswith("panel -")
+
+
+def find_window(name):
     """hwnd of the spoken app, or of the window in front when no app is named. Never the panel's own window."""
+    import asistente
     import ventanas
     if name:
-        windows = ventanas.list_windows()
+        windows = [w for w in ventanas.list_windows() if not is_panel(w[1])]
         hwnds = ventanas.match_windows(name, windows)
+        if not hwnds:
+            # Whisper writes "WhatsApp" as "Wasp" or "wasap": the closest app name still finds it. A window is known
+            # by its process ("WhatsApp.Root" -> "WhatsApp") and the last part of its title ("... - Discord").
+            names = [(w[0], n) for w in windows
+                     for n in {w[2].split(".")[0], re.split(r" [-|] ", w[1])[-1], w[1]} if n]
+            best = asistente.best_match(name, names, key=lambda x: x[1], threshold=0.6)
+            hwnds = [best[0]] if best else []
         if not hwnds:
             return None
         # A Store app's process window (SystemSettings) is an empty shell; its controls hang from the
@@ -212,10 +221,13 @@ def find_window(name, panel_titles=("panel",)):
         title = next(w[1] for w in windows if w[0] == hwnds[0])
         return next((w[0] for w in windows if w[2].lower() == "applicationframehost" and w[1] == title), hwnds[0])
     hwnd = user32.GetForegroundWindow()
+    return None if not hwnd or is_panel(window_title(hwnd)) else hwnd
+
+
+def window_title(hwnd):
     buf = ctypes.create_unicode_buffer(256)
     user32.GetWindowTextW(hwnd, buf, 256)
-    title = norm(buf.value)
-    return None if not hwnd or any(title == t or title.startswith(t + " -") for t in panel_titles) else hwnd
+    return buf.value
 
 
 class UIABackend:
@@ -259,18 +271,8 @@ class UIABackend:
         return self.root.CurrentName, []
 
     def _read(self):
-        u = self.uia
-        req = self.auto.CreateCacheRequest()
-        for prop in (u.UIA_NamePropertyId, u.UIA_ControlTypePropertyId, u.UIA_IsEnabledPropertyId,
-                     u.UIA_IsPasswordPropertyId, u.UIA_SelectionItemIsSelectedPropertyId,
-                     u.UIA_ToggleToggleStatePropertyId):
-            req.AddProperty(prop)
-        cond = self.auto.CreateAndCondition(
-            self.auto.ControlViewCondition, self.auto.CreatePropertyCondition(u.UIA_IsOffscreenPropertyId, False))
-        found = self.root.FindAllBuildCache(u.TreeScope_Descendants, cond, req)
         elements = []
-        for i in range(found.Length if found else 0):
-            el = found.GetElement(i)
+        for el in self._visible():
             role = ROLES.get(el.CachedControlType)
             name = (el.CachedName or "").strip()
             if not role or not el.CachedIsEnabled or (not name and role not in TYPABLE + (DOCUMENT,)):
@@ -288,6 +290,36 @@ class UIABackend:
             if len(elements) >= MAX_ELEMENTS:
                 break
         return self.root.CurrentName, elements
+
+    def _visible(self):
+        """Controls inside the window, in tree order. Walks the tree level by level and skips every branch that lies
+        outside the window: WhatsApp keeps its whole chat history in the tree (16,932 elements), and asking for all
+        descendants took 3.6 s per read against 0.14 s this way. Branches with no size are walked through, since
+        WebView2 hosts report an empty rectangle around controls that are on screen."""
+        u = self.uia
+        req = self.auto.CreateCacheRequest()
+        for prop in (u.UIA_NamePropertyId, u.UIA_ControlTypePropertyId, u.UIA_IsEnabledPropertyId,
+                     u.UIA_IsPasswordPropertyId, u.UIA_SelectionItemIsSelectedPropertyId,
+                     u.UIA_ToggleToggleStatePropertyId, u.UIA_BoundingRectanglePropertyId,
+                     u.UIA_IsOffscreenPropertyId):
+            req.AddProperty(prop)
+        req.TreeScope = u.TreeScope_Element | u.TreeScope_Children
+        req.TreeFilter = self.auto.ControlViewCondition
+        root = self.root.BuildUpdatedCache(req)
+        w = root.CachedBoundingRectangle
+        stack = [root]
+        while stack:
+            kids = stack.pop().GetCachedChildren()
+            for i in range(kids.Length - 1 if kids else -1, -1, -1):
+                el = kids.GetElement(i)
+                r = el.CachedBoundingRectangle
+                empty = r.right <= r.left or r.bottom <= r.top
+                if not empty and (el.CachedIsOffscreen or r.right <= w.left or r.left >= w.right
+                                  or r.bottom <= w.top or r.top >= w.bottom):
+                    continue
+                stack.append(el.BuildUpdatedCache(req))
+                if not empty:
+                    yield el
 
     def _state(self, el):
         u = self.uia

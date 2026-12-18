@@ -22,8 +22,8 @@ llama diciendo «Jarvis».
   canal de YouTube.
 - **El PC:** volumen, ventanas, notificaciones de Windows, recordatorios, apagado programado y búsqueda de archivos.
 - **Manejar programas por voz:** «en Configuración ve a Bluetooth» o «en Spotify activa el aleatorio». Lee los botones,
-  pestañas y campos de la ventana con UI Automation y los pulsa sin mover tu ratón. Antes de enviar, borrar, comprar o
-  cerrar te pregunta. Nunca lee ni rellena contraseñas. La idea viene de Freefall.
+  pestañas y campos de la ventana con UI Automation y los pulsa sin mover tu ratón. Los mensajes los envía sin
+  preguntar; antes de borrar, comprar, cerrar o llamar, sí pregunta. Nunca lee ni rellena contraseñas. La idea viene de Freefall.
 - **Panel web y tablet:** botones, estado y conversación desde el móvil o una tablet de la red local, protegidos con PIN.
 
 ## Cómo funciona

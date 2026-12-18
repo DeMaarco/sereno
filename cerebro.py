@@ -57,7 +57,7 @@ Herramientas:
 - buscar_archivo: nombre (o parte) de un archivo o carpeta; el panel lee dónde está.
 - abrir_programa: nombre de un programa instalado (Photoshop, OBS, Word, la calculadora...). Para juegos usa lanzar_juego.
 - abrir_web: abre una web en el navegador. consulta = su dirección si la sabes ("netflix.com", "mail.google.com" para "mi correo" si no sabes cuál usa) o el nombre del sitio. Úsalo para webs y servicios online (Netflix, Twitch, el correo, una tienda...) salvo que diga que es un programa.
-- en_pantalla: maneja la ventana de un programa pulsando sus botones, pestañas y menús o escribiendo en sus campos, para lo que ninguna otra herramienta hace ("en Spotify activa el aleatorio", "en Configuración ve a Bluetooth", "dale a aceptar"). texto = lo que hay que conseguir, con sus palabras; nombre = el programa donde hacerlo si lo dice, también Configuración o el Explorador ("en Configuración ve a Bluetooth": texto "ve a Bluetooth", nombre "Configuración"); null si no lo dice: se usa la ventana que tiene delante. Deja "respuesta" vacía: el panel dice el resultado.
+- en_pantalla: maneja la ventana de un programa pulsando sus botones, pestañas y menús o escribiendo en sus campos, para lo que ninguna otra herramienta hace ("en Spotify activa el aleatorio", "en Configuración ve a Bluetooth", "dale a aceptar"). texto = lo que hay que conseguir, con sus palabras; nombre = el programa donde hacerlo si lo dice, también Configuración o el Explorador ("en Configuración ve a Bluetooth": texto "ve a Bluetooth", nombre "Configuración"); null si no lo dice: se usa la ventana que tiene delante (la dice el contexto, "ventana delante"). También para escribir o mandar un mensaje a alguien o buscar a una persona en WhatsApp, Discord, Telegram... (nunca buscar, que es para Google): texto = el nombre del contacto tal cual lo dice y el mensaje ya redactado, en una frase: "manda a Laura: ¿Qué vas a hacer hoy?" (si pide el contenido, como "pregúntale qué va a hacer hoy", redáctalo tú); se envía sin preguntar. Si pide abrir un programa y hacer algo en él ("entra en WhatsApp y escríbele a Laura"), usa primero abrir_programa y después en_pantalla con ese nombre. Deja "respuesta" vacía: el panel dice el resultado.
 - ventana: accion = minimizar_todo (también "enséñame el escritorio") | restaurar_todo | cerrar | minimizar | maximizar | enfocar ("ponme Discord delante"), nombre = el programa (Chrome, Discord, Spotify...; null con minimizar_todo y restaurar_todo). Cerrar es como pulsar la X: el programa puede pedir guardar.
 - recordar: texto = el dato en una frase corta en tercera persona ("Su ciudad es Valencia", "Prefiere la música baja por la noche"), tipo = identidad | preferencia | hecho | proyecto | procedimiento. Úsalo solo cuando te pida que recuerdes algo o te cuente un dato nuevo sobre él que siga siendo verdad mañana; nunca para contestar una pregunta ni para repetir algo que ya sabes. Si contradice algo de "Lo que sabes del usuario", primero usa olvidar con el dato viejo.
 - olvidar: texto = lo que hay que olvidar, con sus palabras clave.
@@ -625,7 +625,7 @@ class Brain:
             return "No he podido hacer %s." % (name or "eso").replace("_", " "), True
 
 
-def situation_line(stats, playing, reminders, device_label, now=None, city=None):
+def situation_line(stats, playing, reminders, device_label, now=None, city=None, front=None):
     t = time.localtime(now)
     days = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
     parts = ["%s %02d:%02d" % (days[t.tm_wday], t.tm_hour, t.tm_min),
@@ -644,6 +644,8 @@ def situation_line(stats, playing, reminders, device_label, now=None, city=None)
         parts.append("%d recordatorio(s) pendiente(s)" % len(reminders))
     if city:
         parts.append("ciudad del usuario: %s" % city)
+    if front:
+        parts.append("ventana delante: %s" % front[:60])
     return "Contexto del PC: " + "; ".join(parts)
 
 

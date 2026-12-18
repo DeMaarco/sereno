@@ -150,6 +150,36 @@ class VoiceModelTest(unittest.TestCase):
             self.assertEqual(os.path.basename(jarvis.voice_model(root)), "kokoro-v1.0.int8.onnx")
 
 
+class AppOrWebTest(unittest.TestCase):
+    """Asked to open something, the panel uses whichever side the PC has: the installed app, else the website."""
+
+    def run_intent(self, intent, programs):
+        from unittest import mock
+        opened = []
+        with mock.patch.object(server.archivos, "start_menu_programs", return_value=programs), \
+                mock.patch.object(server.os, "startfile", side_effect=opened.append):
+            reply = server.execute(intent)["reply"]
+        return reply, opened
+
+    def test_a_site_opens_its_app_when_installed(self):
+        reply, opened = self.run_intent({"do": "web", "site": "WhatsApp"}, {"WhatsApp": "5319275A.WhatsApp!App"})
+        self.assertEqual(opened, ["shell:AppsFolder\\5319275A.WhatsApp!App"])
+        self.assertEqual(reply, "Abriendo WhatsApp.")
+
+    def test_a_site_opens_in_the_browser_without_its_app(self):
+        _, opened = self.run_intent({"do": "web", "site": "WhatsApp"}, {})
+        self.assertEqual(opened, ["https://web.whatsapp.com"])
+
+    def test_a_program_that_is_not_installed_opens_its_website(self):
+        reply, opened = self.run_intent({"do": "files", "op": "abrir_programa", "nombre": "WhatsApp"}, {})
+        self.assertEqual(opened, ["https://web.whatsapp.com"])
+        self.assertEqual(reply, "No tienes WhatsApp instalado; te abro la web.")
+
+    def test_an_unknown_program_still_says_it_is_not_there(self):
+        with self.assertRaises(ValueError):
+            self.run_intent({"do": "files", "op": "abrir_programa", "nombre": "Fotochop raro"}, {})
+
+
 class HushTest(unittest.TestCase):
     def test_hush_drops_the_pending_confirmation_and_says_nothing(self):
         server.PENDING.update(token="t", intent={"do": "shutdown_in", "seconds": 1800}, until=time.time() + 60)

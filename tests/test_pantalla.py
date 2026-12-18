@@ -110,45 +110,46 @@ class RunTest(unittest.TestCase):
         self.assertIn("esa tecla no la conozco", decide.seen[1][1])
 
     def test_a_step_that_cannot_be_undone_waits_for_a_yes_and_carries_on_after_it(self):
-        sent = []
-        win = FakeWindow([el("campo", "Escribe un mensaje"), el("botón", "Enviar")],
-                         on_act=lambda s, e, w: sent.append(1) if e and e["name"] == "Enviar" else None)
-        decide = planner(plan(("escribir", "Escribe un mensaje", "llego tarde"), ("pulsar", "Enviar", None)))
-        out = pantalla.run("dile que llego tarde", decide, win)
-        self.assertEqual(out["say"], "Voy a pulsar «Enviar». ¿Lo hago?")
-        self.assertEqual(sent, [])
-        self.assertEqual(win.done, [("escribir", "Escribe un mensaje", "llego tarde")])
+        gone = []
+        win = FakeWindow([el("elemento", "Foto vieja"), el("botón", "Eliminar")],
+                         on_act=lambda s, e, w: gone.append(1) if e and e["name"] == "Eliminar" else None)
+        decide = planner(plan(("pulsar", "Foto vieja", None), ("pulsar", "Eliminar", None)))
+        out = pantalla.run("borra la foto vieja", decide, win)
+        self.assertEqual(out["say"], "Voy a pulsar «Eliminar». ¿Lo hago?")
+        self.assertEqual(gone, [])
+        self.assertEqual(win.done, [("pulsar", "Foto vieja", None)])
 
-        decide = planner(plan(frase="Enviado."))
-        again = pantalla.run("dile que llego tarde", decide, win, history=out["pending"]["history"],
+        decide = planner(plan(frase="Borrada."))
+        again = pantalla.run("borra la foto vieja", decide, win, history=out["pending"]["history"],
                              approved=out["pending"]["step"])
-        self.assertEqual(again, {"say": "Enviado."})
-        self.assertEqual(sent, [1])
-        self.assertIn("pulsar botón «Enviar»", decide.seen[0][1])
+        self.assertEqual(again, {"say": "Borrada."})
+        self.assertEqual(gone, [1])
+        self.assertIn("pulsar botón «Eliminar»", decide.seen[0][1])
 
-    def test_greeting_or_calling_someone_asks_first(self):
-        for name in ("👋 Saluda", "Iniciar llamada de voz", "Invitar amigos"):
+    def test_messages_are_sent_without_asking(self):
+        # The user's call: "no quiero confirmación" for sending; the yes after «¿Lo hago?» never arrived anyway.
+        for name in ("Enviar", "👋 Saluda", "Publicar"):
+            win = FakeWindow([el("campo", "Escribe un mensaje"), el("botón", name)])
+            decide = planner(plan(("escribir", "Escribe un mensaje", "hola"), ("pulsar", name, None)),
+                             plan(frase="Enviado."))
+            self.assertEqual(pantalla.run("dile hola", decide, win)["say"], "Enviado.", name)
+            self.assertEqual(win.done[-1], ("pulsar", name, None))
+        chat = FakeWindow([el("campo", "Mensaje para #general")])
+        decide = planner(plan(("escribir", "Mensaje para #general", "hola"), ("tecla", None, "enter")),
+                         plan(frase="Enviado."))
+        self.assertEqual(pantalla.run("saluda", decide, chat)["say"], "Enviado.")
+        self.assertEqual(chat.done[-1], ("tecla", None, "enter"))
+
+    def test_calling_or_inviting_someone_still_asks_first(self):
+        for name in ("Iniciar llamada de voz", "Invitar amigos", "Cerrar sesión", "Comprar ahora"):
             out = pantalla.run("x", planner(plan(("pulsar", name, None))), FakeWindow([el("botón", name)]))
             self.assertIn("¿Lo hago?", out["say"], name)
 
     def test_an_approved_step_whose_control_is_gone_is_not_run(self):
         win = FakeWindow([el("botón", "Otra cosa")])
-        out = pantalla.run("x", planner(), win, approved={"accion": "pulsar", "control": "Enviar", "texto": None})
-        self.assertEqual(out, {"say": "«Enviar» ya no está en la pantalla."})
+        out = pantalla.run("x", planner(), win, approved={"accion": "pulsar", "control": "Eliminar", "texto": None})
+        self.assertEqual(out, {"say": "«Eliminar» ya no está en la pantalla."})
         self.assertEqual(win.done, [])
-
-    def test_enter_after_a_search_box_runs_but_after_a_message_box_asks(self):
-        search = FakeWindow([el("campo", "Buscar en Spotify")])
-        decide = planner(plan(("escribir", "Buscar en Spotify", "Quevedo"), ("tecla", None, "enter")),
-                         plan(frase="Buscado."))
-        self.assertEqual(pantalla.run("busca Quevedo", decide, search)["say"], "Buscado.")
-        self.assertEqual(search.done[-1], ("tecla", None, "enter"))
-
-        chat = FakeWindow([el("campo", "Mensaje para #general")])
-        decide = planner(plan(("escribir", "Mensaje para #general", "hola"), ("tecla", None, "enter")))
-        out = pantalla.run("saluda", decide, chat)
-        self.assertIn("Intro", out["say"])
-        self.assertEqual(out["pending"]["step"], {"accion": "tecla", "control": None, "texto": "enter"})
 
     def test_a_step_that_changed_nothing_is_reported_to_the_model(self):
         # In Discord it pressed «Volver» three times without noticing the window stayed the same.
@@ -191,6 +192,20 @@ class FindWindowTest(unittest.TestCase):
         with mock.patch("ventanas.list_windows", return_value=windows):
             self.assertEqual(pantalla.find_window("configuración"), 1)
             self.assertIsNone(pantalla.find_window("spotify"))
+
+
+    def test_a_misheard_app_name_finds_the_closest_window(self):
+        # Whisper heard "WhatsApp" as "Wasp", and the agent said it saw no Wasp window.
+        windows = [(5, "WhatsApp", "WhatsApp.Root"), (6, "Jugando | DuoDinamico - Discord", "Discord")]
+        with mock.patch("ventanas.list_windows", return_value=windows):
+            self.assertEqual(pantalla.find_window("Wasp"), 5)
+            self.assertEqual(pantalla.find_window("wasap"), 5)
+            self.assertIsNone(pantalla.find_window("Telegram"))
+
+    def test_the_panel_console_is_never_the_window_in_front(self):
+        for title in ("Panel de escritorio", "Panel", "Panel - Google Chrome"):
+            self.assertTrue(pantalla.is_panel(title), title)
+        self.assertFalse(pantalla.is_panel("WhatsApp"))
 
 
 class BrainTest(unittest.TestCase):
@@ -239,6 +254,14 @@ class ServerTest(unittest.TestCase):
             self.assertGreater(server.PENDING["until"], time.time())
             self.assertEqual(server.confirm_pending(), "Enviado.")
         self.assertEqual(runs[1], ("envíalo", ["h"], step))
+
+    def test_waits_for_a_window_that_is_still_opening(self):
+        # "Abre WhatsApp y escríbele a Paco": the screen step runs while the app is still starting.
+        found = iter([None, None, 42])
+        with mock.patch.object(pantalla, "find_window", side_effect=lambda name: next(found)), \
+                mock.patch.object(pantalla, "UIABackend"), mock.patch.object(server.time, "sleep"), \
+                mock.patch.object(pantalla, "run", return_value={"say": "Hecho."}):
+            self.assertEqual(server.execute({"do": "screen", "goal": "x", "name": "WhatsApp"})["reply"], "Hecho.")
 
     def test_no_window_is_said_plainly(self):
         with mock.patch.object(pantalla, "find_window", return_value=None):

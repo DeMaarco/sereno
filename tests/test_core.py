@@ -221,6 +221,28 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(b.ask("cómo va el pc", {}, "lunes")["reply"], "CPU al 3 por ciento.")
 
 
+class SituationTest(unittest.TestCase):
+    def test_the_window_in_front_is_in_the_context(self):
+        # Without it "busca a Paco y escríbele" went to a Google search with WhatsApp in front.
+        line = cerebro.situation_line({}, None, [], None, front="WhatsApp")
+        self.assertIn("ventana delante: WhatsApp", line)
+        self.assertNotIn("ventana delante", cerebro.situation_line({}, None, [], None))
+
+
+class InstalledAppTest(unittest.TestCase):
+    PROGRAMS = {"WhatsApp": "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App", "Netflix": "4DF9E0F8.Netflix!App",
+                "Discord": "com.squirrel.Discord.Discord"}
+
+    def test_a_site_with_its_app_installed_opens_the_app(self):
+        # "Abre WhatsApp" opened web.whatsapp.com with the desktop app installed.
+        for spoken in ("WhatsApp", "whatsapp de escritorio", "la app de WhatsApp", "netflix"):
+            self.assertIn(archivos.app_named(spoken, self.PROGRAMS), ("WhatsApp", "Netflix"), spoken)
+
+    def test_addresses_and_unknown_sites_stay_in_the_browser(self):
+        for spoken in ("marca.com", "https://web.whatsapp.com", "twitch", "mi correo", "whats"):
+            self.assertIsNone(archivos.app_named(spoken, self.PROGRAMS), spoken)
+
+
 class FileSandboxTest(unittest.TestCase):
     def test_paths_outside_user_folders_are_refused(self):
         for bad in ("C:/Windows/System32", "Escritorio/../../Windows", "AppData/Roaming", ""):
