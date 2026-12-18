@@ -91,6 +91,24 @@ class RunTest(unittest.TestCase):
         self.assertEqual(win.done, [("escribir", "Buscar", "rxii"), ("tecla", None, "enter")])
         self.assertIn("desplegable «Buscar» = «»", decide.seen[0][1])
 
+    def test_documents_take_text_but_their_content_is_not_shown(self):
+        # Notepad's text area is a document: it was left out, so the agent could not write a note at all.
+        win = FakeWindow([el("documento", "Editor de texto", value="línea privada")])
+        decide = planner(plan(("escribir", "Editor de texto", "leche, pan")), plan(frase="Escrito."))
+        self.assertEqual(pantalla.run("apunta leche y pan", decide, win)["say"], "Escrito.")
+        self.assertEqual(win.done, [("escribir", "Editor de texto", "leche, pan")])
+        self.assertIn("documento «Editor de texto»", decide.seen[0][1])
+        self.assertNotIn("línea privada", decide.seen[0][1])
+
+    def test_scrolls_and_safe_shortcuts_run_but_unknown_keys_do_not(self):
+        # Without them it could not reach Windows' version (below the fold in Settings) nor open a browser tab.
+        win = FakeWindow([el("botón", "Algo")])
+        decide = planner(plan(("desplazar", None, "abajo"), ("tecla", None, "nueva pestaña"), ("tecla", None, "ctrl+w")),
+                         plan(frase="Hecho."))
+        pantalla.run("x", decide, win)
+        self.assertEqual(win.done, [("desplazar", None, "abajo"), ("tecla", None, "nueva pestaña")])
+        self.assertIn("esa tecla no la conozco", decide.seen[1][1])
+
     def test_a_step_that_cannot_be_undone_waits_for_a_yes_and_carries_on_after_it(self):
         sent = []
         win = FakeWindow([el("campo", "Escribe un mensaje"), el("botón", "Enviar")],
@@ -107,6 +125,11 @@ class RunTest(unittest.TestCase):
         self.assertEqual(again, {"say": "Enviado."})
         self.assertEqual(sent, [1])
         self.assertIn("pulsar botón «Enviar»", decide.seen[0][1])
+
+    def test_greeting_or_calling_someone_asks_first(self):
+        for name in ("👋 Saluda", "Iniciar llamada de voz", "Invitar amigos"):
+            out = pantalla.run("x", planner(plan(("pulsar", name, None))), FakeWindow([el("botón", name)]))
+            self.assertIn("¿Lo hago?", out["say"], name)
 
     def test_an_approved_step_whose_control_is_gone_is_not_run(self):
         win = FakeWindow([el("botón", "Otra cosa")])
@@ -126,6 +149,13 @@ class RunTest(unittest.TestCase):
         out = pantalla.run("saluda", decide, chat)
         self.assertIn("Intro", out["say"])
         self.assertEqual(out["pending"]["step"], {"accion": "tecla", "control": None, "texto": "enter"})
+
+    def test_a_step_that_changed_nothing_is_reported_to_the_model(self):
+        # In Discord it pressed «Volver» three times without noticing the window stayed the same.
+        win = FakeWindow([el("botón", "Volver"), el("texto", "Mensajes directos")])
+        decide = planner(plan(("pulsar", "Volver", None)), plan(frase="No he podido."))
+        pantalla.run("vuelve a amigos", decide, win)
+        self.assertIn("pulsar botón «Volver» (la ventana no cambió)", decide.seen[1][1])
 
     def test_a_control_that_changed_or_cannot_be_pressed_is_reported_to_the_model(self):
         win = FakeWindow([el("botón", "Aleatorio"), el("texto", "Lista")],

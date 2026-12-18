@@ -13,27 +13,34 @@ MAX_STEPS = 20
 MAX_ELEMENTS = 150
 # Search boxes in Chromium pages (YouTube's) read as comboboxes, not edits.
 TYPABLE = ("campo", "desplegable")
-KEYS = {"enter": 0x0D, "escape": 0x1B, "tab": 0x09, "abajo": 0x28, "arriba": 0x26}
+# A document (Notepad's text, a mail body) takes text at its end: selecting all first would wipe what the user wrote.
+# Its content is never read: it can be long and private.
+DOCUMENT = "documento"
+# Spoken key -> virtual keys pressed together. Only shortcuts that cannot lose anything: no Ctrl+W, Alt+F4 or Supr.
+KEYS = {"enter": (0x0D,), "escape": (0x1B,), "tab": (0x09,), "abajo": (0x28,), "arriba": (0x26,), "espacio": (0x20,),
+        "nueva pestaña": (0x11, 0x54), "atrás": (0x12, 0x25), "recargar": (0x74,)}
+SCROLLS = {"abajo": 3, "arriba": 0}  # UIA ScrollAmount: LargeIncrement, LargeDecrement
 
 # UIA_*ControlTypeId -> role the model reads. Plain text goes in too: it is how the model sees a result or a dialog's
 # message. Panes, groups and images are left out.
 ROLES = {50000: "botón", 50031: "botón", 50002: "casilla", 50003: "desplegable", 50004: "campo", 50005: "enlace",
          50007: "elemento", 50024: "elemento", 50029: "celda", 50011: "menú", 50013: "opción", 50019: "pestaña",
-         50015: "deslizador", 50020: "texto"}
+         50015: "deslizador", 50020: "texto", 50030: DOCUMENT}
 
 RISKY = re.compile(r"\b(enviar|envia|send|borrar|borra|eliminar|elimina|delete|suprimir|remove|quitar|comprar|compra"
                    r"|buy|pagar|paga|pay|checkout|tramitar|pedido|order|cerrar|cierra|close|salir|exit|quit"
                    r"|desinstalar|uninstall|publicar|publish|post|postear|tweet|vaciar|formatear|restablecer|reset"
-                   r"|sign out|log ?out)\b")
+                   r"|sign out|log ?out|saluda|wave|llamar|iniciar llamada|videollamada|call|invitar|invite)\b")
 # Enter after typing in one of these only searches or navigates; after typing anywhere else it may send a message.
 SEARCHY = re.compile(r"\b(buscar|busca|busqueda|search|direccion|address|url|filtro|filter|ir a|go to)\b")
 
 SYSTEM = """Manejas una ventana de Windows en nombre del usuario. Recibes lo que quiere conseguir, los pasos que ya has dado y lo que hay ahora en la ventana, uno por línea: tipo «nombre» (los campos llevan = su texto actual).
 
 Primero, en "falta", di qué queda por hacer mirando la lista: los textos muestran el estado real (un resultado, un mensaje), no lo que crees haber hecho. Luego, en "pasos", escribe en orden los pasos que faltan y que puedes hacer con lo que ves ahora (hasta 8). Cada paso es uno de estos:
-- pulsar: control = el nombre del botón, pestaña, casilla, elemento o enlace, copiado de la lista.
-- escribir: control = el nombre de un campo o desplegable, texto = lo que hay que poner en él (sustituye lo que tenga).
-- tecla: texto = enter | escape | tab | abajo | arriba (por ejemplo enter tras escribir en un buscador). control = null.
+- pulsar: control = el nombre del botón, pestaña, casilla, elemento o enlace, copiado de la lista. Un texto también se puede pulsar: se pulsa lo que lo contiene, como un clic sobre él (en Discord los servidores y el botón de inicio, «Mensajes directos», salen como texto).
+- escribir: control = el nombre de un campo o desplegable, texto = lo que hay que poner en él (sustituye lo que tenga). En un documento (el texto del Bloc de notas, el cuerpo de un correo) se añade al final de lo que ya hay; usa saltos de línea para hacer una lista.
+- tecla: texto = enter | escape | tab | abajo | arriba | espacio | nueva pestaña | atrás | recargar (por ejemplo enter tras escribir en un buscador, nueva pestaña en un navegador). control = null.
+- desplazar: texto = abajo | arriba, una pantalla. Solo ves lo que cabe en la ventana: si lo que buscas puede estar más abajo, desplázate. control = null.
 Haz exactamente lo que pide y nada más: si pide ir a un sitio, abrir algo o buscar algo, no cambies ningún ajuste ni elijas ninguna opción por tu cuenta.
 Si un paso abre algo nuevo (un menú, otra página), para ahí: volverás a ver la ventana.
 Si la lista muestra que el objetivo ya está cumplido, deja "pasos" vacío y en "frase" díselo al usuario en una frase corta, de tú ("Listo, ya estás en Sonido."). Si no se puede hacer con lo que hay, deja "pasos" vacío y en "frase" dile por qué en una frase corta. Mientras queden pasos, "frase" no se lee: déjala vacía."""
@@ -47,7 +54,7 @@ def schema(elements):
     «Multiplicar por») and spent a model call, ~2 s, per button."""
     names = [e["label"] for e in elements]
     step = {"type": "object", "properties": {
-        "accion": {"type": "string", "enum": ["pulsar", "escribir", "tecla"]},
+        "accion": {"type": "string", "enum": ["pulsar", "escribir", "tecla", "desplazar"]},
         "control": {"anyOf": [{"type": "string", "enum": names}, {"type": "null"}]},
         "texto": {"anyOf": [{"type": "string"}, {"type": "null"}]}},
         "required": ["accion", "control", "texto"], "additionalProperties": False}
@@ -91,8 +98,8 @@ def table(title, elements):
 
 
 def describe(step, element=None):
-    if step["accion"] == "tecla":
-        return "tecla %s" % step.get("texto")
+    if step["accion"] in ("tecla", "desplazar"):
+        return "%s %s" % (step["accion"], step.get("texto"))
     what = "%s «%s»" % (element["role"], element["label"]) if element else "«%s»" % step.get("control")
     return ("escribir «%s» en %s" % (step.get("texto"), what) if step["accion"] == "escribir"
             else "pulsar %s" % what)
@@ -113,11 +120,13 @@ def check(step, elements):
     """The element the step acts on, or a reason to refuse it."""
     if step["accion"] == "tecla":
         return (None, None) if step.get("texto") in KEYS else (None, "esa tecla no la conozco")
+    if step["accion"] == "desplazar":
+        return (None, None) if step.get("texto") in SCROLLS else (None, "solo se desplaza abajo o arriba")
     element = next((e for e in elements if e["label"] == step.get("control")), None)
     if not element:
         return None, "no está en la ventana"
     if step["accion"] == "escribir":
-        if element["role"] not in TYPABLE:
+        if element["role"] not in TYPABLE + (DOCUMENT,):
             return None, "solo se escribe en un campo"
         if element.get("password"):
             return None, "no escribo en campos de contraseña"
@@ -147,13 +156,17 @@ def run(goal, decide, backend, history=None, approved=None, max_steps=MAX_STEPS)
             return {"say": "«%s» ya no está en la pantalla." % approved.get("control")}
         backend.act(element, approved)
         history.append(dict(_step(approved), text=describe(approved, element)))
-    turns = 0
+    turns, last, ran = 0, None, False
     while len(history) < max_steps and turns < max_steps:
         turns += 1
         title, elements = backend.read()
         if not elements:
             return {"say": "No veo ningún control en esa ventana; con ese programa no puedo."}
         label(elements)
+        seen = table(title, elements)
+        if ran and seen == last:
+            history[-1] = dict(history[-1], text=history[-1]["text"] + " (la ventana no cambió)")
+        last, ran = seen, False
         plan = decide(SYSTEM, schema(elements), prompt(goal, history, title, elements))
         if not plan.get("pasos"):
             return {"say": plan.get("frase") or "Hecho."}
@@ -175,9 +188,10 @@ def run(goal, decide, backend, history=None, approved=None, max_steps=MAX_STEPS)
                 history.append(dict(_step(step), text="%s: %s" % (text, exc)))
                 break
             history.append(dict(_step(step), text=text))
+            ran = True
             if len(history) >= max_steps:
                 break
-        if len(history) >= 3 and len({h["text"] for h in history[-3:]}) == 1:
+        if len(history) >= 3 and len({(h["accion"], h["control"], h["texto"]) for h in history[-3:]}) == 1:
             return {"say": "Me he quedado atascado repitiendo %s." % history[-1]["text"]}
     return {"say": "No he podido terminarlo."}
 
@@ -231,9 +245,14 @@ class UIABackend:
 
     def read(self):
         import _ctypes
-        for attempt in range(3):
+        for attempt in range(4):
             try:
-                return self._read()
+                title, elements = self._read()
+                if elements:
+                    return title, elements
+                # Electron apps (Discord) build their accessibility tree only once a client asks for it: the first
+                # read of Discord came back empty and the next, 2 s later, had 125 controls.
+                time.sleep(1.5)
             except _ctypes.COMError:
                 # The window changed while it was being read (a page loading); a moment later it reads fine.
                 time.sleep(0.5)
@@ -254,7 +273,7 @@ class UIABackend:
             el = found.GetElement(i)
             role = ROLES.get(el.CachedControlType)
             name = (el.CachedName or "").strip()
-            if not role or not el.CachedIsEnabled or (not name and role != "campo"):
+            if not role or not el.CachedIsEnabled or (not name and role not in TYPABLE + (DOCUMENT,)):
                 continue
             item = {"role": role, "name": name, "password": bool(el.CachedIsPassword),
                     "ct": el.CachedControlType, "el": el}
@@ -298,7 +317,11 @@ class UIABackend:
         if step["accion"] == "tecla":
             if not self.front():
                 raise RuntimeError("no he podido poner la ventana delante")
-            _press(KEYS[step["texto"]])
+            _keys(*KEYS[step["texto"]])
+            self._settle()
+            return
+        if step["accion"] == "desplazar":
+            self._scroll(SCROLLS[step["texto"]])
             self._settle()
             return
         el = element["el"]
@@ -312,9 +335,15 @@ class UIABackend:
         if step["accion"] == "escribir":
             if el.CurrentIsPassword:
                 raise Stale()
-            if self.front():
+            if element["role"] == DOCUMENT:
+                if not self.front():
+                    raise RuntimeError("no he podido poner la ventana delante")
                 el.SetFocus()
-                _press(0x41, ctrl=True)
+                _keys(0x11, 0x23)
+                self.type_text(step["texto"])
+            elif self.front():
+                el.SetFocus()
+                _keys(0x11, 0x41)
                 self.type_text(step["texto"])
             else:
                 self._pattern(el, u.UIA_ValuePatternId, u.IUIAutomationValuePattern).SetValue(step["texto"])
@@ -337,7 +366,36 @@ class UIABackend:
                 return
             last = now
 
+    def _scroll(self, amount):
+        """Scrolls the biggest vertically scrollable area of the window, without touching the mouse."""
+        u = self.uia
+        cond = self.auto.CreatePropertyCondition(u.UIA_IsScrollPatternAvailablePropertyId, True)
+        found = self.root.FindAll(u.TreeScope_Subtree, cond)
+        best, area = None, 0
+        for i in range(found.Length if found else 0):
+            el = found.GetElement(i)
+            pat = self._pattern(el, u.UIA_ScrollPatternId, u.IUIAutomationScrollPattern)
+            r = el.CurrentBoundingRectangle
+            size = (r.right - r.left) * (r.bottom - r.top)
+            if pat and pat.CurrentVerticallyScrollable and size > area:
+                best, area = pat, size
+        if not best:
+            raise RuntimeError("aquí no hay nada que desplazar")
+        best.Scroll(2, amount)  # 2 = NoAmount horizontally
+
     def _press_element(self, el):
+        # A label that cannot be pressed is often inside the card that can: Discord's servers read as text whose
+        # unnamed parent has Invoke. Clicking the label on screen does the same.
+        walker = self.auto.ControlViewWalker
+        for _ in range(3):
+            if self._press_one(el):
+                return
+            el = walker.GetParentElement(el)
+            if not el:
+                break
+        raise RuntimeError("ese control no se deja pulsar")
+
+    def _press_one(self, el):
         u = self.uia
         # The default action goes before Select: a Settings menu entry only gets highlighted by Select, while its
         # default action ("doble clic") opens the page, as clicking it does.
@@ -350,14 +408,12 @@ class UIABackend:
             pat = self._pattern(el, pid, iface)
             if pat and (call != "DoDefaultAction" or pat.CurrentDefaultAction):
                 getattr(pat, call)()
-                return
-        raise RuntimeError("ese control no se deja pulsar")
+                return True
+        return False
 
 
-def _press(vk, ctrl=False):
-    if ctrl:
-        user32.keybd_event(0x11, 0, 0, 0)
-    user32.keybd_event(vk, 0, 0, 0)
-    user32.keybd_event(vk, 0, 2, 0)
-    if ctrl:
-        user32.keybd_event(0x11, 0, 2, 0)
+def _keys(*vks):
+    for vk in vks:
+        user32.keybd_event(vk, 0, 0, 0)
+    for vk in reversed(vks):
+        user32.keybd_event(vk, 0, 2, 0)

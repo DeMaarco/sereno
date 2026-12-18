@@ -176,7 +176,7 @@ Empieza con «Jarvis» y después la orden. Si te está respondiendo y quieres c
 | Calendario | «Apúntame el dentista el martes a las 5», «el viernes cena con Ana» |
 | Discord | «Silénciame en Discord», «ensordéceme» |
 | El PC | «Sube el volumen», «cierra Discord», «minimiza todo», «¿cómo va el PC?» |
-| Manejar un programa | «En Configuración ve a Bluetooth», «en Spotify activa el aleatorio», «dale a aceptar» |
+| Manejar un programa | «En Configuración ve a Bluetooth», «en Discord abre los mensajes con Jaime», «en Steam lanza Slay the Spire 2», «abre una pestaña nueva y busca el tiempo en Madrid» |
 | Archivos | «Busca el PDF del contrato», «¿qué hay en Descargas?» |
 | Memoria | «Recuerda que juego los martes», «olvida eso» |
 | Irse a dormir | «Buenas noches»: pregunta si apaga el PC y te deja 15 s para cancelar |
