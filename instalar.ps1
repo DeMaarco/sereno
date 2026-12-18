@@ -58,7 +58,7 @@ if (-not (Test-Path models\vosk-model-small-es-0.42)) {
 }
 Ok "palabra de activación (Vosk)"
 $kokoro = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
-Descargar "$kokoro/kokoro-v1.0.onnx" "models\kokoro\kokoro-v1.0.onnx"
+Descargar "$kokoro/kokoro-v1.0.int8.onnx" "models\kokoro\kokoro-v1.0.int8.onnx"
 Descargar "$kokoro/voices-v1.0.bin" "models\kokoro\voices-v1.0.bin"
 Ok "voz (Kokoro). Whisper se descarga solo la primera vez que arranca."
 

@@ -121,7 +121,7 @@ Si prefieres hacerlo paso a paso:
    | Carpeta | Qué es | De dónde |
    | --- | --- | --- |
    | `models/vosk-model-small-es-0.42/` | Detecta la palabra de activación | [alphacephei.com/vosk/models](https://alphacephei.com/vosk/models), descomprimido |
-   | `models/kokoro/` | La voz: `kokoro-v1.0.onnx` y `voices-v1.0.bin` | [kokoro-onnx, releases](https://github.com/thewh1teagle/kokoro-onnx/releases) |
+   | `models/kokoro/` | La voz: `kokoro-v1.0.int8.onnx` (o `kokoro-v1.0.onnx`, que ocupa ~400 MB más de RAM) y `voices-v1.0.bin` | [kokoro-onnx, releases](https://github.com/thewh1teagle/kokoro-onnx/releases) |
    | `models/whisper/` | Transcripción (faster-whisper small) | Se descarga sola la primera vez |
 
 4. **Crea tu configuración:** copia `panel-config.example.json` como `panel-config.json` y cambia como mínimo:

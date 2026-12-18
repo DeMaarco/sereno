@@ -507,6 +507,12 @@ def sentences(text, limit=80):
     return out
 
 
+def voice_model(root):
+    """The int8 voice when it is installed: after speaking it keeps ~124 MB, the full model ~340 MB."""
+    small = os.path.join(root, "kokoro-v1.0.int8.onnx")
+    return small if os.path.exists(small) else os.path.join(root, "kokoro-v1.0.onnx")
+
+
 class Speaker:
     """Neural Spanish voice (Kokoro) for the replies. Optional: without the package or the model files the phone falls
     back to its own built-in voice."""
@@ -523,7 +529,7 @@ class Speaker:
         except ImportError:
             self.status = "sin kokoro (voz del móvil)"
             return
-        model, voices = os.path.join(root, "kokoro-v1.0.onnx"), os.path.join(root, "voices-v1.0.bin")
+        model, voices = voice_model(root), os.path.join(root, "voices-v1.0.bin")
         if not (os.path.exists(model) and os.path.exists(voices)):
             self.status = "faltan los ficheros de la voz en %s" % root
             return
@@ -531,6 +537,8 @@ class Speaker:
             # Capped so a reply spoken mid-game doesn't take every core from the game.
             opts = onnxruntime.SessionOptions()
             opts.intra_op_num_threads = threads
+            # The arena keeps the biggest buffer a reply ever needed: ~200 MB more for good, for 0.06 s per sentence.
+            opts.enable_cpu_mem_arena = False
             session = onnxruntime.InferenceSession(model, opts, providers=["CPUExecutionProvider"])
             self.tts = Kokoro.from_session(session, voices)
             self.status = "listo (%s)" % self.voice

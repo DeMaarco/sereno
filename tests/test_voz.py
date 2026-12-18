@@ -139,6 +139,17 @@ class BargeServerTest(unittest.TestCase):
         self.assertEqual(self.voice.speak_until, 0.0)
 
 
+class VoiceModelTest(unittest.TestCase):
+    def test_the_int8_voice_is_used_when_it_is_there(self):
+        # int8 keeps ~124 MB after speaking against ~537 MB for the full model with onnxruntime's arena.
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            open(os.path.join(root, "kokoro-v1.0.onnx"), "w").close()
+            self.assertEqual(os.path.basename(jarvis.voice_model(root)), "kokoro-v1.0.onnx")
+            open(os.path.join(root, "kokoro-v1.0.int8.onnx"), "w").close()
+            self.assertEqual(os.path.basename(jarvis.voice_model(root)), "kokoro-v1.0.int8.onnx")
+
+
 class HushTest(unittest.TestCase):
     def test_hush_drops_the_pending_confirmation_and_says_nothing(self):
         server.PENDING.update(token="t", intent={"do": "shutdown_in", "seconds": 1800}, until=time.time() + 60)
