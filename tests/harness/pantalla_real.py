@@ -30,6 +30,16 @@ def decide(system, schema, prompt):
 
 
 backend = pantalla.UIABackend(pantalla.find_window(app), type_text)
+read = backend.read
+
+
+def read_and_show():
+    title, elements = read()
+    print("  [%s, %d controles]" % (title[:70], len(elements)))
+    return title, elements
+
+
+backend.read = read_and_show
 for goal in goals:
     started = time.time()
     out = pantalla.run(goal, decide, backend)

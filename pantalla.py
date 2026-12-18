@@ -11,6 +11,8 @@ import unicodedata
 
 MAX_STEPS = 20
 MAX_ELEMENTS = 150
+# Search boxes in Chromium pages (YouTube's) read as comboboxes, not edits.
+TYPABLE = ("campo", "desplegable")
 KEYS = {"enter": 0x0D, "escape": 0x1B, "tab": 0x09, "abajo": 0x28, "arriba": 0x26}
 
 # UIA_*ControlTypeId -> role the model reads. Plain text goes in too: it is how the model sees a result or a dialog's
@@ -30,7 +32,7 @@ SYSTEM = """Manejas una ventana de Windows en nombre del usuario. Recibes lo que
 
 Primero, en "falta", di qué queda por hacer mirando la lista: los textos muestran el estado real (un resultado, un mensaje), no lo que crees haber hecho. Luego, en "pasos", escribe en orden los pasos que faltan y que puedes hacer con lo que ves ahora (hasta 8). Cada paso es uno de estos:
 - pulsar: control = el nombre del botón, pestaña, casilla, elemento o enlace, copiado de la lista.
-- escribir: control = el nombre de un campo, texto = lo que hay que poner en él (sustituye lo que tenga).
+- escribir: control = el nombre de un campo o desplegable, texto = lo que hay que poner en él (sustituye lo que tenga).
 - tecla: texto = enter | escape | tab | abajo | arriba (por ejemplo enter tras escribir en un buscador). control = null.
 Haz exactamente lo que pide y nada más: si pide ir a un sitio, abrir algo o buscar algo, no cambies ningún ajuste ni elijas ninguna opción por tu cuenta.
 Si un paso abre algo nuevo (un menú, otra página), para ahí: volverás a ver la ventana.
@@ -78,7 +80,7 @@ def table(title, elements):
     lines = ["Ventana: %s" % (title or "(sin título)")]
     for e in elements:
         line = "%s «%s»" % (e["role"], e["label"])
-        if e["role"] == "campo" and not e.get("password"):
+        if e["role"] in TYPABLE and not e.get("password"):
             line += " = «%s»" % (e.get("value") or "")[:40]
         elif e.get("password"):
             line += " (contraseña)"
@@ -115,7 +117,7 @@ def check(step, elements):
     if not element:
         return None, "no está en la ventana"
     if step["accion"] == "escribir":
-        if element["role"] != "campo":
+        if element["role"] not in TYPABLE:
             return None, "solo se escribe en un campo"
         if element.get("password"):
             return None, "no escribo en campos de contraseña"
@@ -256,7 +258,7 @@ class UIABackend:
                 continue
             item = {"role": role, "name": name, "password": bool(el.CachedIsPassword),
                     "ct": el.CachedControlType, "el": el}
-            if role == "campo" and not item["password"]:
+            if role in TYPABLE and not item["password"]:
                 item["value"] = self._value(el)
             # Which menu entry is selected is how the model knows the page it is on; without it qwen3.5:9b kept
             # pressing «Bluetooth y dispositivos» while already there.
@@ -297,7 +299,7 @@ class UIABackend:
             if not self.front():
                 raise RuntimeError("no he podido poner la ventana delante")
             _press(KEYS[step["texto"]])
-            time.sleep(0.5)
+            self._settle()
             return
         el = element["el"]
         try:
@@ -318,7 +320,22 @@ class UIABackend:
                 self._pattern(el, u.UIA_ValuePatternId, u.IUIAutomationValuePattern).SetValue(step["texto"])
         else:
             self._press_element(el)
-        time.sleep(0.6)
+        self._settle()
+
+    def _settle(self):
+        """Waits until the window stops changing, up to ~4 s. Read while a page was loading, YouTube's results showed
+        40 controls and no video, and the model gave up on a search that was about to appear."""
+        import _ctypes
+        last = None
+        for _ in range(10):
+            time.sleep(0.4)
+            try:
+                now = (self.root.CurrentName, len(self._read()[1]))
+            except _ctypes.COMError:
+                continue
+            if now == last:
+                return
+            last = now
 
     def _press_element(self, el):
         u = self.uia

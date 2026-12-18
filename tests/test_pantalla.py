@@ -83,6 +83,14 @@ class RunTest(unittest.TestCase):
         self.assertEqual(win.done, [])
         self.assertIn("solo se escribe en un campo", decide.seen[1][1])
 
+    def test_search_boxes_that_are_comboboxes_take_text(self):
+        # YouTube's search box reads as a combobox in Chromium; refusing it left the agent unable to search.
+        win = FakeWindow([el("desplegable", "Buscar", value="")])
+        decide = planner(plan(("escribir", "Buscar", "rxii"), ("tecla", None, "enter")), plan(frase="Buscado."))
+        self.assertEqual(pantalla.run("busca rxii", decide, win)["say"], "Buscado.")
+        self.assertEqual(win.done, [("escribir", "Buscar", "rxii"), ("tecla", None, "enter")])
+        self.assertIn("desplegable «Buscar» = «»", decide.seen[0][1])
+
     def test_a_step_that_cannot_be_undone_waits_for_a_yes_and_carries_on_after_it(self):
         sent = []
         win = FakeWindow([el("campo", "Escribe un mensaje"), el("botón", "Enviar")],
