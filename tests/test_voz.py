@@ -7,6 +7,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import jarvis  # noqa: E402
+import aislado  # noqa: E402,F401  (before server: keeps the tests out of the real data/)
 import server  # noqa: E402
 
 

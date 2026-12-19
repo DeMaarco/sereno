@@ -282,7 +282,13 @@ class Listener:
             self.status = "falta el modelo de voz en %s" % self.model_dir
             return
         vosk.SetLogLevel(-1)
-        model = vosk.Model(self.model_dir)
+        try:
+            model = vosk.Model(self.model_dir)
+        except Exception as exc:
+            # A half-downloaded model used to kill this thread with the status stuck on "arrancando".
+            self.status = "el modelo de voz de %s está incompleto o dañado (%s): vuelve a descargarlo" % (
+                self.model_dir, exc)
+            return
         while True:
             if not self.enabled():
                 self.status = "apagado"
@@ -317,11 +323,14 @@ class Listener:
         cmd, cmd_until, voiced = None, 0.0, 0
         while self.enabled():
             data = mic.read()
-            if cmd is not None and self.cancelled:
+            if self.cancelled:
+                # Cleared even with no order under way: a cancel() while idle (entering or leaving private mode)
+                # used to stay set and throw away the next "Jarvis, ..." as soon as it started.
                 self.cancelled = False
-                cmd, wake, fed = None, self._wake_recognizer(vosk, model), 0
-                recent.clear()
-                continue
+                if cmd is not None:
+                    cmd, wake, fed = None, self._wake_recognizer(vosk, model), 0
+                    recent.clear()
+                    continue
             if cmd is None:
                 armed = self.armed
                 if armed and time.time() >= armed[0]:

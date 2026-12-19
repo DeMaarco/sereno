@@ -74,13 +74,16 @@ class Memory:
             return cur.lastrowid, True
 
     def forget(self, text):
-        """Soft-deletes the memory that best matches the text; returns its text or None."""
+        """Soft-deletes the memory that best matches the text; returns its text or None. The match must share most
+        of the words asked about: any single shared word used to do, so "olvida que me gusta el fútbol" deleted
+        "le gusta el café solo"."""
+        asked = set(_words(text))
         with self.lock, self.db:
-            hit = self._match(text, 1)
-            if not hit:
-                return None
-            self.db.execute("UPDATE memories SET deleted=? WHERE id=?", (time.time(), hit[0][0]))
-            return hit[0][2]
+            for mid, _, old in self._match(text, 5):
+                if asked and len(asked & set(_words(old))) / len(asked) > 0.5:
+                    self.db.execute("UPDATE memories SET deleted=? WHERE id=?", (time.time(), mid))
+                    return old
+            return None
 
     def relevant(self, text, limit=5, always=8):
         """Memories worth sending with this order: the user's identity/preferences plus the best text matches."""

@@ -31,7 +31,20 @@ ROLES = {50000: "botón", 50031: "botón", 50002: "casilla", 50003: "desplegable
 RISKY = re.compile(r"\b(borrar|borra|eliminar|elimina|delete|suprimir|remove|quitar|comprar|compra|buy|pagar|paga|pay"
                    r"|checkout|tramitar|pedido|order|cerrar|cierra|close|salir|exit|quit|desinstalar|uninstall"
                    r"|vaciar|formatear|restablecer|reset|sign out|log ?out|llamar|iniciar llamada|videollamada|call"
-                   r"|invitar|invite)\b")
+                   r"|invitar|invite"
+                   # Added: losing work, power, money, subscriptions, blocking or leaving, overwriting.
+                   r"|no guardar|don'?t save|descarta[r]?|discard|apaga[r]?|reinicia[r]?|restart|shut ?down|power off"
+                   r"|suspende[r]?|papelera|trash|bin|purchase|suscrib\w*|subscribe|unsubscribe|transfer\w*|enviar dinero"
+                   r"|bloquea[r]?|block|abandona[r]?|leave|limpia[r]?|clear|reemplaza[r]?|replace|sobrescribi[r]?"
+                   r"|overwrite|format|revoca[r]?|revoke|cancelar suscripcion"
+                   r"|cancel subscription|darse de baja|dar de baja|reportar|report)"
+                   # "Eliminarlo", "Borrarla", "Cerrarlos": the bare verb plus a pronoun has no word boundary after it.
+                   r"(?:l[oa]s?|le|les|me|te|se)?\b")
+
+# A field whose name says it holds a secret is treated as a password even when UIA does not flag it ("show password"
+# turned on, or a custom control): its value is not read or sent to the model and nothing is typed into it.
+SECRET = re.compile(r"contrasen|password|passwd|passcode|\bclave\b|\bpin\b|\bcvv\b|\bcvc\b|codigo de seguridad"
+                    r"|security code|\btoken\b|\botp\b")
 
 SYSTEM = """Manejas una ventana de Windows en nombre del usuario. Recibes lo que quiere conseguir, los pasos que ya has dado y lo que hay ahora en la ventana, uno por línea: tipo «nombre» (los campos llevan = su texto actual).
 
@@ -104,10 +117,17 @@ def describe(step, element=None):
             else "pulsar %s" % what)
 
 
-def risk(step, element):
+def risk(step, element, elements=()):
     """Spoken question when the step cannot be undone, else None."""
     if step["accion"] == "pulsar" and RISKY.search(norm(element["name"])):
         return "Voy a pulsar «%s». ¿Lo hago?" % element["name"]
+    if step["accion"] == "tecla" and step.get("texto") in ("enter", "espacio"):
+        # Enter in a dialog presses its default button, which may be the irreversible one ("No guardar"). A dialog
+        # has few buttons; a full page (a search results list) has many, and Enter there just submits a search.
+        buttons = [e for e in elements if e["role"] == "botón"]
+        risky = [e for e in buttons if RISKY.search(norm(e["name"]))]
+        if risky and len(buttons) <= 6:
+            return "Voy a pulsar %s y en la ventana está «%s». ¿Lo hago?" % (step["texto"], risky[0]["name"])
     return None
 
 
@@ -144,24 +164,37 @@ def run(goal, decide, backend, history=None, approved=None, max_steps=MAX_STEPS)
     act(element, step). approved: a step the user said yes to, run first. Returns {"say"}, or {"say", "pending"} to
     wait for a yes: pending holds the step and the history, which is what run() needs to carry on after the yes."""
     history = list(history or [])
+    acted = False
     if approved:
         _, elements = backend.read()
         element, refused = check(approved, label(elements))
         if refused:
             return {"say": "«%s» ya no está en la pantalla." % approved.get("control")}
-        backend.act(element, approved)
+        try:
+            backend.act(element, approved)
+        except Exception as exc:
+            return {"say": "No he podido %s: %s." % (describe(approved, element), exc or "la ventana cambió")}
         history.append(dict(_step(approved), text=describe(approved, element)))
+        acted = True
     turns, last, ran = 0, None, False
     while len(history) < max_steps and turns < max_steps:
         turns += 1
         title, elements = backend.read()
         if not elements:
+            if acted:
+                # The window went away after a step of ours (an approved «Cerrar»): that is the step working.
+                return {"say": "Hecho; la ventana se ha cerrado."}
             return {"say": "No veo ningún control en esa ventana; con ese programa no puedo."}
         label(elements)
         seen = table(title, elements)
         if ran and seen == last:
             history[-1] = dict(history[-1], text=history[-1]["text"] + " (la ventana no cambió)")
         last, ran = seen, False
+        # Stuck only when the same step left the window unchanged: three presses of «5» in the calculator, three
+        # tabs or three scrolls are legitimate and used to abort the run.
+        if len(history) >= 3 and len({(h["accion"], h["control"], h["texto"]) for h in history[-3:]}) == 1 and \
+                history[-1]["text"].endswith("(la ventana no cambió)"):
+            return {"say": "Me he quedado atascado repitiendo %s." % _step_text(history[-1])}
         plan = decide(SYSTEM, schema(elements), prompt(goal, history, title, elements))
         if not plan.get("pasos"):
             return {"say": plan.get("frase") or "Hecho."}
@@ -171,7 +204,7 @@ def run(goal, decide, backend, history=None, approved=None, max_steps=MAX_STEPS)
             if refused:
                 history.append(dict(_step(step), text="%s: rechazado, %s" % (text, refused)))
                 break
-            question = risk(step, element)
+            question = risk(step, element, elements)
             if question:
                 return {"say": question, "pending": {"step": _step(step), "history": history}}
             try:
@@ -179,16 +212,18 @@ def run(goal, decide, backend, history=None, approved=None, max_steps=MAX_STEPS)
             except Stale:
                 history.append(dict(_step(step), text="%s: la ventana cambió antes de tocarlo" % text))
                 break
-            except RuntimeError as exc:
-                history.append(dict(_step(step), text="%s: %s" % (text, exc)))
+            except Exception as exc:  # RuntimeError, and COM errors from a control that went away mid-step
+                history.append(dict(_step(step), text="%s: %s" % (text, exc or "no ha funcionado")))
                 break
             history.append(dict(_step(step), text=text))
-            ran = True
+            ran = acted = True
             if len(history) >= max_steps:
                 break
-        if len(history) >= 3 and len({(h["accion"], h["control"], h["texto"]) for h in history[-3:]}) == 1:
-            return {"say": "Me he quedado atascado repitiendo %s." % history[-1]["text"]}
     return {"say": "No he podido terminarlo."}
+
+
+def _step_text(entry):
+    return entry["text"].replace(" (la ventana no cambió)", "")
 
 
 user32 = ctypes.windll.user32 if hasattr(ctypes, "windll") else None
@@ -268,7 +303,10 @@ class UIABackend:
             except _ctypes.COMError:
                 # The window changed while it was being read (a page loading); a moment later it reads fine.
                 time.sleep(0.5)
-        return self.root.CurrentName, []
+        try:
+            return self.root.CurrentName, []
+        except _ctypes.COMError:
+            return "", []  # the window is gone
 
     def _read(self):
         elements = []
@@ -277,7 +315,8 @@ class UIABackend:
             name = (el.CachedName or "").strip()
             if not role or not el.CachedIsEnabled or (not name and role not in TYPABLE + (DOCUMENT,)):
                 continue
-            item = {"role": role, "name": name, "password": bool(el.CachedIsPassword),
+            item = {"role": role, "name": name,
+                    "password": bool(el.CachedIsPassword) or bool(role in TYPABLE and SECRET.search(norm(name))),
                     "ct": el.CachedControlType, "el": el}
             if role in TYPABLE and not item["password"]:
                 item["value"] = self._value(el)
@@ -365,23 +404,42 @@ class UIABackend:
         except Exception:
             raise Stale()
         if step["accion"] == "escribir":
-            if el.CurrentIsPassword:
+            if el.CurrentIsPassword or element.get("password"):
                 raise Stale()
             if element["role"] == DOCUMENT:
                 if not self.front():
                     raise RuntimeError("no he podido poner la ventana delante")
-                el.SetFocus()
+                self._focus(el)
                 _keys(0x11, 0x23)
                 self.type_text(step["texto"])
             elif self.front():
-                el.SetFocus()
+                self._focus(el)
                 _keys(0x11, 0x41)
                 self.type_text(step["texto"])
             else:
-                self._pattern(el, u.UIA_ValuePatternId, u.IUIAutomationValuePattern).SetValue(step["texto"])
+                pat = self._pattern(el, u.UIA_ValuePatternId, u.IUIAutomationValuePattern)
+                if not pat:
+                    raise RuntimeError("no he podido poner la ventana delante para escribir")
+                pat.SetValue(step["texto"])
         else:
             self._press_element(el)
         self._settle()
+
+    def _focus(self, el):
+        """SetFocus, then make sure the keyboard really is there before Ctrl+A and typing: in Electron and WebView it
+        can fail silently, and the keys then went to whatever had focus (another field, a document)."""
+        el.SetFocus()
+        time.sleep(0.05)
+        walker = self.auto.ControlViewWalker
+        node = self.auto.GetFocusedElement()
+        # The focus may land on an edit inside the control (a search combobox): accept el or anything inside it.
+        for _ in range(4):
+            if not node:
+                break
+            if self.auto.CompareElements(node, el):
+                return
+            node = walker.GetParentElement(node)
+        raise RuntimeError("no he podido poner el cursor en ese campo")
 
     def _settle(self):
         """Waits until the window stops changing, up to ~4 s. Read while a page was loading, YouTube's results showed
@@ -419,7 +477,15 @@ class UIABackend:
         # A label that cannot be pressed is often inside the card that can: Discord's servers read as text whose
         # unnamed parent has Invoke. Clicking the label on screen does the same.
         walker = self.auto.ControlViewWalker
-        for _ in range(3):
+        for depth in range(3):
+            if depth:
+                # Only the label was checked against RISKY: the card we would really press must pass it too.
+                try:
+                    parent = (el.CurrentName or "").strip()
+                except Exception:
+                    parent = ""
+                if parent and RISKY.search(norm(parent)):
+                    raise RuntimeError("pulsarlo activaría «%s»; pídeme ese control por su nombre" % parent)
             if self._press_one(el):
                 return
             el = walker.GetParentElement(el)

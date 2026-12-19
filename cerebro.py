@@ -197,7 +197,9 @@ def fix_order(actions, order):
     if is_small_talk(order):
         return []
     text = asistente.norm(order or "")
-    if re.search(r"\bno\b.*\bapag", text):
+    # Only a "no" aimed at the shutdown itself: "no apagues", "no me lo apagues", "que no se apague". Any "no" before an
+    # "apag" used to count, so "si no vuelvo en una hora apaga el ordenador" cancelled the shutdown it asked for.
+    if re.search(r"(?<!\bsi )\bno\s+(?:(?:me|te|se|lo|la|le|nos|los|las|quiero|que|vayas|a)\s+){0,4}apag", text):
         cancel = {"herramienta": "boton_panel", "id": "cancelshutdown"}
         # It also picked cancelar_recordatorios 1 time in 3, which wiped the reminders.
         wrong = SHUTDOWN_TOOLS | (set() if re.search(r"recordatorio|alarma|temporizador|aviso", text)
@@ -302,9 +304,15 @@ def to_intent(name, args, ctx, now=None):
         hora = re.match(r"^\s*(\d{1,2})[:.h ]?(\d{2})?\s*$", args.get("hora") or "")
         if hora:
             # The model drops "de la mañana" from "07:30"; only the spoken order says it is to wake up.
-            wake = re.search(r"\bdesp(ie|e)rt", asistente.norm("%s %s" % (ctx.get("order") or "", text)))
+            said = asistente.numbers_to_digits(asistente.norm(ctx.get("order") or ""))
+            wake = re.search(r"\bdesp(ie|e)rt", "%s %s" % (said, asistente.norm(text)))
+            # The model's "09:00" loses "de la mañana" and the day, and was then read as "the next 9, am or pm":
+            # at 20:00, "a las 9 de la mañana" rang at 21:00 and "mañana a las 9" rang today. The order still says.
+            period = re.search(asistente.PERIOD, said)
+            period = period.group(1) if period and 1 <= int(hora.group(1)) <= 12 else None
             secs = asistente.clock_seconds("a las %s %s" % (hora.group(1), hora.group(2) or "00"),
-                                           now or datetime.datetime.now(), wake=bool(wake))
+                                           now or datetime.datetime.now(), wake=bool(wake),
+                                           days=asistente.day_offset(said), period=period)
             if secs:
                 return {"do": "remind", "seconds": secs, "text": text}
         if not args.get("segundos"):
@@ -384,7 +392,11 @@ NO = re.compile(r"\b(no|nunca|espera|cancela|anula|d[eé]jalo|olv[ií]dalo|quiet
 
 
 # After a yes, only a no aimed at the action takes it back: "sí, no te preocupes" is still a yes.
-TAKE_BACK = re.compile(r"\bno (lo |la |le )?(hagas|apagues|borres|sigas)\b|\bmejor no\b|^\W*vale\W+para\W*(ya)?\W*$", re.I)
+# "vale, cancela", "claro que no", "ok, déjalo" and "sí... no, no" start like a yes but take it back: they used to run a
+# pending shutdown. A bare "no" after the yes stays a yes ("sí, no te preocupes").
+TAKE_BACK = re.compile(r"\bno (lo |la |le )?(hagas|apagues|borres|sigas)\b|\bmejor no\b|^\W*vale\W+para\W*(ya)?\W*$"
+                       r"|\b(cancela|cancelalo|anula|anulalo|espera|d[eé]jalo|olv[ií]dalo|quieto|para ya)\b"
+                       r"|\bque no\b|\bno\W+no\b|\W\s*no\W*$", re.I)
 
 
 GOODNIGHT = re.compile(r"buenas noches|dormir|acuest|acostar|a la cama|hasta manana")
@@ -397,8 +409,16 @@ def is_yes(text):
     return not NO.search(text)
 
 
+# "¿Puedes recordar que soy alérgico a las nueces?" is a request phrased as a question; "¿recuerdas que...?" is not.
+REMEMBER_ME = re.compile(r"\b(recuerda|recordar|recuerdalo|acuerdate|apunta|apuntate|guarda|memoriza|no (?:te )?olvides)\b")
+
+
 def is_question(text):
-    return bool(QUESTION.search((text or "").strip()))
+    text = (text or "").strip()
+    if not QUESTION.search(text):
+        return False
+    plain = asistente.norm(text)
+    return not (REMEMBER_ME.search(plain) and not re.match(r"^(te acuerdas|recuerdas|sabes)\b", plain))
 
 
 class Brain:

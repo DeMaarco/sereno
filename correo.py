@@ -2,6 +2,7 @@
 and builds the spoken texts. Nothing here ever marks a message as read, moves it or deletes it."""
 import datetime
 import email
+import email.errors
 import email.header
 import email.policy
 import email.utils
@@ -69,7 +70,8 @@ def load_credentials(path):
 def _decode(value):
     try:
         return clean(str(email.header.make_header(email.header.decode_header(value or ""))))
-    except (ValueError, LookupError):
+    except (ValueError, LookupError, email.errors.HeaderParseError):
+        # HeaderParseError is not a ValueError: one spam subject with broken base64 used to stop all mail fetching.
         return clean(value)
 
 
@@ -440,7 +442,10 @@ def when(msg):
         d = datetime.datetime.fromisoformat((msg.get("date") or "").replace("Z", "+00:00"))
     except ValueError:
         return datetime.datetime.min
-    return d.astimezone().replace(tzinfo=None) if d.tzinfo else d
+    try:
+        return d.astimezone().replace(tzinfo=None) if d.tzinfo else d
+    except (OSError, OverflowError, ValueError):
+        return datetime.datetime.min  # Windows' localtime() refuses dates before 1970 (spam with "Date: 1969")
 
 
 def _day(msg):
@@ -747,7 +752,9 @@ def _ranked(msgs, analyses):
     """Most important first (interview, advance, rejection, appointment, security, the rest), newest first among
     equals, and one entry per company: a rejection hides the acknowledgement of the same application."""
     out = []
-    for m in sorted(msgs, key=lambda m: (_rank(m, analyses), -when(m).timestamp())):
+    # Sorted on the datetime itself: datetime.min (no usable Date) has no .timestamp() on Windows, and that error
+    # made the mail announcer fail every 15 s until a restart.
+    for m in sorted(sorted(msgs, key=when, reverse=True), key=lambda m: _rank(m, analyses)):
         company = company_of(m, _analysis(m, analyses)) if _kind(m) in ("persona", "respuesta") else None
         if company and any(c and same_company(c, company) for _, c in out):
             continue

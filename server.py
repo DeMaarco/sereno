@@ -1,7 +1,9 @@
 import collections
 import ctypes
 import datetime
+import html
 import json
+import math
 import os
 import re
 import secrets
@@ -33,7 +35,11 @@ import tiempo
 import ventanas
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-CONFIG_PATH = os.path.join(BASE, "panel-config.json")
+# SERENO_DATA / SERENO_CONFIG let the tests run against a temporary folder instead of the user's real data and PIN.
+DATA = os.environ.get("SERENO_DATA") or os.path.join(BASE, "data")
+CONFIG_PATH = os.environ.get("SERENO_CONFIG") or os.path.join(BASE, "panel-config.json")
+# data/ is git-ignored: a fresh clone run without instalar.bat does not have it, and every store below writes there.
+os.makedirs(DATA, exist_ok=True)
 STATIC = os.path.join(BASE, "web")
 CREATE_NO_WINDOW = 0x08000000
 CONFIG_VERSION = 4
@@ -205,6 +211,8 @@ def audio_state():
 
 
 def set_volume(percent):
+    if not math.isfinite(percent):
+        raise ValueError("Volumen no válido")
     level = max(0.0, min(1.0, percent / 100.0))
 
     def work(v):
@@ -445,7 +453,10 @@ def app_label(exe, pid=0):
             kernel32.CloseHandle(handle)
         # Some games leave FileDescription empty or put the engine name there; fall back to a cleaned exe name.
         if not desc or len(desc) > 32 or re.search(r"(?i)shipping|launcher|helper|host", desc):
-            desc = re.sub(r"(?i)(-win64)?-shipping|-win64|win64|\.exe$", "", exe).replace("_", " ").strip().capitalize()
+            fallback = re.sub(r"(?i)(-win64)?-shipping|-win64|win64|\.exe$", "", exe).replace("_", " ").strip().capitalize()
+            if not handle:
+                return fallback  # the process could not be read this time: try again next time, do not cache
+            desc = fallback
         _app_names[exe] = desc
     return _app_names[exe]
 
@@ -472,6 +483,8 @@ def audio_apps():
 
 
 def set_app_volume(exe, level=None, mute=None, delta=None):
+    if any(v is not None and not math.isfinite(v) for v in (level, delta)):
+        raise ValueError("Volumen no válido")
     found = []
 
     def each(pid, vol, state):
@@ -497,22 +510,34 @@ def set_app_volume(exe, level=None, mute=None, delta=None):
 EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "opera_gx.exe", "vivaldi.exe", "arc.exe"}
 _proc_names = {}
+_proc_lock = threading.Lock()
 
 
 def _process_name(pid):
-    if pid in _proc_names:
-        return _proc_names[pid]
-    name = ""
+    """Exe name of a pid, cached by (pid, creation time): Windows reuses pids, so a pid alone once named a game
+    "Chrome" in the mixer, and a failed lookup cached as "" hid the next process with that pid for good."""
+    name, created = "", 0
     handle = kernel32.OpenProcess(0x1000, False, pid)
     if handle:
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if kernel32.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
+            created = filetime_to_int(times[0])
+        with _proc_lock:
+            cached = _proc_names.get(pid)
+        if cached and cached[1] == created:
+            kernel32.CloseHandle(handle)
+            return cached[0]
         buf = ctypes.create_unicode_buffer(520)
         size = wintypes.DWORD(520)
         if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
             name = os.path.basename(buf.value).lower()
         kernel32.CloseHandle(handle)
-    if len(_proc_names) > 500:
-        _proc_names.clear()
-    _proc_names[pid] = name
+    if not name:
+        return ""  # not cached: the pid may belong to a new process next time
+    with _proc_lock:
+        if len(_proc_names) > 500:
+            _proc_names.clear()
+        _proc_names[pid] = (name, created)
     return name
 
 
@@ -547,7 +572,7 @@ def now_playing():
     return youtube
 
 
-COVER_PATH = os.path.join(BASE, "data", "cover.img")
+COVER_PATH = os.path.join(DATA, "cover.img")
 
 
 class MediaWatcher:
@@ -592,12 +617,17 @@ def media_source(app, title):
     low = (app or "").lower()
     if "spotif" in low:
         return "Spotify"
-    if any(b.split(".")[0] in low for b in BROWSERS):
+    # The app id is an exe name ("chrome.exe"), a packaged app ("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App") or, for
+    # Firefox, a hash. Whole-word browser names only: "arc" used to match "search" and "starcraft".
+    exe = re.split(r"[\\/]", low)[-1]
+    words = set(re.findall(r"[a-z]+", low))
+    if exe in BROWSERS or words & {b.split(".")[0] for b in BROWSERS} or re.fullmatch(r"[0-9a-f]{16}", low):
         win = now_playing()
         if win and win["source"].startswith("YouTube"):
             return win["source"]
         return "Navegador"
-    name = low.split("!")[-1].split("_")[0].replace(".exe", "")
+    # Packaged app: the name is before "!" (after it comes the entry point, usually just "App").
+    name = low.split("!")[0].split("_")[0].replace(".exe", "")
     return name.split(".")[-1].capitalize() or "Reproduciendo"
 
 
@@ -699,23 +729,33 @@ class GpuMonitor:
         self.pdh.PdhGetFormattedCounterArrayW(counter, 0x200, ctypes.byref(size), ctypes.byref(count), None)
         if not size.value:
             return []
-        buf = (ctypes.c_byte * size.value)()
-        if self.pdh.PdhGetFormattedCounterArrayW(counter, 0x200, ctypes.byref(size), ctypes.byref(count), buf) != 0:
-            return []
+        # The instance list can grow between the size probe and the read (PDH_MORE_DATA): retry with the new size.
+        for _ in range(3):
+            buf = (ctypes.c_byte * size.value)()
+            status = self.pdh.PdhGetFormattedCounterArrayW(counter, 0x200, ctypes.byref(size), ctypes.byref(count), buf)
+            if status & 0xFFFFFFFF != 0x800007D2:  # PDH_MORE_DATA
+                break
+        if status != 0:
+            return None
         items = ctypes.cast(buf, ctypes.POINTER(PDH_ITEM))
-        return [(items[i].szName, items[i].FmtValue.doubleValue) for i in range(count.value)]
+        # Skip items whose own status is not valid (a new instance with no previous sample).
+        return [(items[i].szName, items[i].FmtValue.doubleValue) for i in range(count.value)
+                if items[i].FmtValue.CStatus in (0, 1)]
 
     def sample(self):
         if not self.ok or self.pdh.PdhCollectQueryData(self.query) != 0:
             return None
         # Task Manager shows the busiest engine type (3D, Copy, Video...) summed over all processes.
+        engines, memory = self._values(self.engine), self._values(self.memory)
+        if engines is None or memory is None:
+            return None  # unknown, not "0 %": status_reply said "Todo tranquilo" on a failed read
         sums = {}
-        for name, value in self._values(self.engine):
+        for name, value in engines:
             m = re.search(r"luid_(\w+?)_phys_\d+_eng_\d+_engtype_(\w+)", name)
             if m:
                 key = (m.group(1), m.group(2))
                 sums[key] = sums.get(key, 0.0) + value
-        vram = max([v for _, v in self._values(self.memory)] or [0])
+        vram = max([v for _, v in memory] or [0])
         return {"gpu": round(min(100.0, max(sums.values() or [0.0])), 1), "vram_used": int(vram), "vram_total": self.total}
 
 
@@ -855,30 +895,44 @@ def epic_games():
     games = []
     for fname in names:
         try:
-            with open(os.path.join(EPIC_MANIFESTS, fname), encoding="utf-8-sig") as f:
-                m = json.load(f)
-        except (OSError, ValueError):
-            continue
-        if m.get("bIsIncompleteInstall") or not m.get("AppName") or "games" not in [c.lower() for c in m.get("AppCategories", ["games"])]:
-            continue
-        key = "seen:epic:" + m["AppName"]
-        # The launch exe is often a small launcher; any process inside the install folder counts as playing.
-        folder = os.path.normcase(os.path.normpath(m.get("InstallLocation", ""))) + os.sep
-        if len(folder) > 4 and any(p.startswith(folder) for p in running):
-            with USAGE_LOCK:
-                USAGE[key] = int(time.time())
-        with USAGE_LOCK:
-            last = USAGE.get(key, 0)
-        if not last:
-            try:
-                last = int(os.path.getmtime(os.path.join(EPIC_MANIFESTS, fname)))
-            except OSError:
-                pass
-        games.append({"appid": "epic:" + m["AppName"], "name": re.sub(r"[®™]", "", m.get("DisplayName", m["AppName"])).strip(),
-                      "last": last, "cover": None,
-                      "uri": "com.epicgames.launcher://apps/%s%%3A%s%%3A%s?action=launch&silent=true" % (
-                          m.get("CatalogNamespace", ""), m.get("CatalogItemId", ""), m["AppName"])})
+            game = _epic_game(fname, running)
+        except (TypeError, AttributeError, KeyError, ValueError):
+            continue  # one odd manifest ("AppCategories": null...) used to take the whole games list down
+        if game:
+            games.append(game)
     return games
+
+
+def _epic_game(fname, running):
+    try:
+        with open(os.path.join(EPIC_MANIFESTS, fname), encoding="utf-8-sig") as f:
+            m = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(m, dict):
+        return None
+    if m.get("bIsIncompleteInstall") or not m.get("AppName") or \
+            "games" not in [str(c).lower() for c in (m.get("AppCategories") or ["games"])]:
+        return None
+    key = "seen:epic:" + m["AppName"]
+    # The launch exe is often a small launcher; any process inside the install folder counts as playing.
+    folder = os.path.normcase(os.path.normpath(m.get("InstallLocation") or "")) + os.sep
+    if len(folder) > 4 and any(p.startswith(folder) for p in running):
+        with USAGE_LOCK:
+            USAGE[key] = int(time.time())
+        save_usage()  # was only kept in memory, so a restart lost when the game was last played
+    with USAGE_LOCK:
+        last = USAGE.get(key, 0)
+    if not last:
+        try:
+            last = int(os.path.getmtime(os.path.join(EPIC_MANIFESTS, fname)))
+        except OSError:
+            pass
+    return {"appid": "epic:" + m["AppName"],
+            "name": re.sub(r"[®™]", "", str(m.get("DisplayName") or m["AppName"])).strip(),
+            "last": last, "cover": None,
+            "uri": "com.epicgames.launcher://apps/%s%%3A%s%%3A%s?action=launch&silent=true" % (
+                m.get("CatalogNamespace") or "", m.get("CatalogItemId") or "", m["AppName"])}
 
 
 def launch_game(appid):
@@ -889,12 +943,13 @@ def launch_game(appid):
     if appid.startswith("epic:"):
         with USAGE_LOCK:
             USAGE["seen:" + appid] = int(time.time())
+        save_usage()
     STEAM_CACHE["at"] = 0.0
 
 
 # ---------- Usage counter, reminders and typing ----------
 
-USAGE_PATH = os.path.join(BASE, "data", "usage.json")
+USAGE_PATH = os.path.join(DATA, "usage.json")
 USAGE_LOCK = threading.RLock()
 
 
@@ -909,15 +964,23 @@ def load_usage():
 USAGE = load_usage()
 
 
+def save_usage():
+    # Temp file + replace: writing in place meant a crash mid-write reset every counter to zero.
+    with USAGE_LOCK:
+        try:
+            os.makedirs(os.path.dirname(USAGE_PATH), exist_ok=True)
+            tmp = USAGE_PATH + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(USAGE, f)
+            os.replace(tmp, USAGE_PATH)
+        except OSError:
+            pass
+
+
 def count_use(key):
     with USAGE_LOCK:
         USAGE[key] = USAGE.get(key, 0) + 1
-        try:
-            os.makedirs(os.path.dirname(USAGE_PATH), exist_ok=True)
-            with open(USAGE_PATH, "w", encoding="utf-8") as f:
-                json.dump(USAGE, f)
-        except OSError:
-            pass
+    save_usage()
 
 
 class KEYBDINPUT(ctypes.Structure):
@@ -1100,6 +1163,20 @@ def run_action(action):
 # ---------- Assistant ----------
 
 PENDING = {"token": None, "intent": None, "until": 0.0}
+PENDING_LOCK = threading.Lock()
+
+
+def take_pending(token=None):
+    """The parked intent, cleared in the same locked step, or None if there is none, it expired or the token is wrong.
+    Checking and clearing separately let a double tap (or a tap plus a spoken "sí") run it twice."""
+    with PENDING_LOCK:
+        if not PENDING["intent"] or time.time() >= PENDING["until"]:
+            return None
+        if token is not None and not (PENDING["token"] and _same(token, PENDING["token"])):
+            return None
+        intent = PENDING["intent"]
+        PENDING.update(token=None, intent=None)
+        return intent
 DAY_NAMES = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 MONTH_NAMES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
                "noviembre", "diciembre"]
@@ -1263,7 +1340,7 @@ def execute(intent):
         say = tiempo.forecast(intent.get("city") or CONFIG.get("ciudad"), intent.get("day", "hoy"))
     elif do == "briefing":
         say = agenda.briefing(CONFIG.get("agenda_dir", agenda.WIDGET), CONFIG.get("daily_log", agenda.DAILY_LOG),
-                              os.path.join(BASE, "data"), mail_note=mail_note())
+                              DATA, mail_note=mail_note())
     elif do == "event":
         try:
             CALENDAR.create(intent["title"], datetime.date.fromisoformat(intent["date"]),
@@ -1333,10 +1410,9 @@ def park_intent(intent):
 
 
 def confirm_pending():
-    if not PENDING["intent"] or time.time() >= PENDING["until"]:
+    intent = take_pending()
+    if not intent:
         return "No hay nada pendiente de confirmar."
-    intent = PENDING["intent"]
-    PENDING.update(token=None, intent=None)
     return execute(intent)["reply"]
 
 
@@ -1367,8 +1443,8 @@ def play_video(query, latest):
 
 
 GAME = partida.GameMode()
-MAIL = correo.Mailbox(os.path.join(BASE, "data"))
-SESSIONS = partida.Sessions(os.path.join(BASE, "data", "partidas.json"))
+MAIL = correo.Mailbox(DATA)
+SESSIONS = partida.Sessions(os.path.join(DATA, "partidas.json"))
 
 
 def watch_games():
@@ -1417,7 +1493,7 @@ def watch_notifications():
 
 
 def mail_credentials():
-    return correo.load_credentials(os.path.join(BASE, "data", "correo.json"))
+    return correo.load_credentials(os.path.join(DATA, "correo.json"))
 
 
 def mail_llm():
@@ -1535,9 +1611,8 @@ def situation():
 
 def ask(text, token=""):
     if token:
-        if PENDING["token"] and secrets.compare_digest(token, PENDING["token"]) and time.time() < PENDING["until"]:
-            intent = PENDING["intent"]
-            PENDING.update(token=None, intent=None)
+        intent = take_pending(token)
+        if intent:
             return execute(intent)
         return {"reply": "Esa confirmación ha caducado. Pídemelo otra vez."}
     ctx = assistant_context()
@@ -1584,7 +1659,7 @@ def chime_file(kind):
     """Renders (once) a soft two-note chime: sine tones with a fast attack and exponential decay, quiet."""
     import wave
     import numpy as np
-    path = os.path.join(BASE, "data", "chime-%s-v1.wav" % kind)
+    path = os.path.join(DATA, "chime-%s-v1.wav" % kind)
     if os.path.exists(path):
         return path
     rate, length = 44100, 0.45
@@ -1626,7 +1701,9 @@ class Voice:
         self.hush = 0  # bumped when the wake word cuts a reply short; the phone stops talking when it changes
         self.clips = collections.OrderedDict()
         self.pc_turn = 0
-        self.talk = 0  # bumped by each PC reply; the sentences left of an older one are dropped
+        # Bumped by each PC reply; the sentences left of an older one are dropped. Not called "talk": that attribute
+        # used to hide the push-to-talk method talk(), so POST /api/talk always failed.
+        self.reply_turn = 0
         self.headset = False  # whether the reply being spoken goes to a headset; checked once per reply
 
     def conversing(self):
@@ -1651,7 +1728,7 @@ class Voice:
             enabled=lambda: not CONFIG.get("private") and (CONFIG.get("voice", True) or self.conversing()),
             wake_enabled=lambda: CONFIG.get("voice", True),
             mic=lambda: CONFIG.get("mic"),
-            debug_wav=os.path.join(BASE, "data", "ultima-orden.wav"),
+            debug_wav=os.path.join(DATA, "ultima-orden.wav"),
             transcribe=self._transcribe, before_wake=asistente.BEFORE_WAKE,
             on_reject=lambda text: self._log("falsa activación, no era para mí: %s" % text),
             vad=self._vad(jarvis), speaking=self._can_be_cut, on_barge=self._barge)
@@ -1688,7 +1765,7 @@ class Voice:
             if on:
                 CONFIG["private_mic_was_muted"] = bool(STATS.audio.get("mic_muted"))
             CONFIG["private"] = on
-            save_config(CONFIG)
+            save_live_config()
         with self.lock:
             self.conv_until, self.listening = 0.0, False
         if self.listener:
@@ -1729,8 +1806,8 @@ class Voice:
             return {}
         self.headset = self._headset()
         with self.lock:
-            self.talk += 1
-            turn, hush = self.talk, self.hush
+            self.reply_turn += 1
+            turn, hush = self.reply_turn, self.hush
         try:
             self._play(first[0])
         except (OSError, RuntimeError) as exc:
@@ -1750,7 +1827,7 @@ class Voice:
                 return
             time.sleep(max(0.0, free_at - time.time()))
             with self.lock:
-                if (self.talk, self.hush) != (turn, hush):
+                if (self.reply_turn, self.hush) != (turn, hush):
                     return
             try:
                 self._play(made[0])
@@ -1764,7 +1841,7 @@ class Voice:
         # PlaySound can't play from memory asynchronously, and the file still playing can't be rewritten: alternate.
         with self.lock:
             self.pc_turn ^= 1
-            path = os.path.join(BASE, "data", "voz-pc-%d.wav" % self.pc_turn)
+            path = os.path.join(DATA, "voz-pc-%d.wav" % self.pc_turn)
         with open(path, "wb") as f:
             f.write(wav)
         winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
@@ -1838,7 +1915,7 @@ class Voice:
         self._beep("miss")
 
     def _log(self, line):
-        path = os.path.join(BASE, "data", "voz.log")
+        path = os.path.join(DATA, "voz.log")
         try:
             if os.path.exists(path) and os.path.getsize(path) > 200000:
                 os.replace(path, path + ".1")
@@ -1906,6 +1983,13 @@ ALLOWED = {"mtime": None, "ips": set()}
 BLOCKED_SEEN = set()
 
 
+def save_live_config():
+    """save_config for the running panel (call with CONFIG_LOCK held). `server.py --permitir/--quitar` edits the file
+    from another process; writing the in-memory list back would undo it, so the file's current list wins."""
+    CONFIG["allowed_ips"] = sorted(allowed_ips())
+    save_config(CONFIG)
+
+
 def allowed_ips():
     # Re-read on change so "server.py --permitir IP" works without restarting the panel.
     try:
@@ -1937,25 +2021,45 @@ def own_ips():
     return OWN_IPS["ips"]
 
 
+def host_allowed(host):
+    """The Host header names this PC: localhost, one of its addresses, its computer name, or a name added to
+    "hosts" in panel-config.json (for a router DNS name such as "pc.lan")."""
+    host = (host or "").strip().lower()
+    if host.startswith("["):
+        host = host[1:].split("]", 1)[0]
+    elif host.count(":") == 1:
+        host = host.split(":", 1)[0]
+    if not host:
+        return True  # HTTP/1.0 clients may omit it; the IP check still applies
+    name = socket.gethostname().lower()
+    names = {"localhost", "127.0.0.1", "::1", name, name + ".local", name + ".lan", name + ".home"}
+    names |= {h.lower() for h in CONFIG.get("hosts", [])}
+    return host in names or host in own_ips() or host == lan_ip()
+
+
 def ip_allowed(ip):
     ips = allowed_ips()
     # Closed by default: an emptied list must not open the panel (shutdown, files, Claude) to the whole network.
     return ip in ips or ip in ("127.0.0.1", "::1") or ip in own_ips()
 MEDIA = None
 STATS = None
-CALENDAR = calendario.Calendar(os.path.join(BASE, "data", "icloud.json"),
-                              os.path.join(BASE, "data", "icloud-cache.json"))
-REMINDERS = recordatorios.Reminders(on_fire=ring_alarm, path=os.path.join(BASE, "data", "recordatorios.json"))
+CALENDAR = calendario.Calendar(os.path.join(DATA, "icloud.json"),
+                              os.path.join(DATA, "icloud-cache.json"))
+REMINDERS = recordatorios.Reminders(on_fire=ring_alarm, path=os.path.join(DATA, "recordatorios.json"))
 VOICE = Voice()
 BRAIN = cerebro.Brain(CONFIG.get("claude_model", "claude-haiku-5-5"), execute,
                       park_intent, confirm_pending, VOICE._log,
-                      os.path.join(BASE, "data", "claude-cwd"),
-                      memory=memoria.Memory(os.path.join(BASE, "data", "memoria.db")),
+                      os.path.join(DATA, "claude-cwd"),
+                      memory=memoria.Memory(os.path.join(DATA, "memoria.db")),
                       local_model=CONFIG.get("local_model", "qwen3.5:9b"), use_local=lambda: not GAME.on)
-SPOTIFY = musica.Spotify(os.path.join(BASE, "data", "spotify.json"),
+SPOTIFY = musica.Spotify(os.path.join(DATA, "spotify.json"),
                          "http://127.0.0.1:%d/spotify/callback" % CONFIG.get("port", 8800),
                          prefer_pc=lambda: CONFIG.get("spotify_pc", True), can_open=lambda: not GAME.on)
 FAILED = {"count": 0, "until": 0.0}
+LOGIN_LOCK = threading.Lock()
+# One-time value the Spotify page embeds in its form: a GET from another website cannot read it, so it cannot
+# swap the linked Client ID (which would unlink Spotify) by loading /spotify?client_id=... in an <img>.
+SPOTIFY_FORM = {"nonce": secrets.token_urlsafe(16)}
 MIME = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8",
         ".css": "text/css; charset=utf-8", ".png": "image/png", ".json": "application/json"}
 
@@ -1968,11 +2072,19 @@ font:inherit}code{background:#222;padding:2px 4px}b{color:#1db954}</style>
 <ol><li>Entra en <a href="https://developer.spotify.com/dashboard" style="color:#1db954">developer.spotify.com/dashboard</a>
 y pulsa <i>Create app</i>.</li><li>Nombre: Jarvis. Redirect URI: <code>%(redirect)s</code>. Marca <i>Web API</i>.</li>
 <li>Copia el <i>Client ID</i> de la app, pégalo aquí y acepta en Spotify.</li></ol>
-<form><input name="client_id" placeholder="Client ID" autocomplete="off"><button>Conectar</button></form>"""
+<form><input name="client_id" placeholder="Client ID" autocomplete="off"><input type="hidden" name="n"
+value="%(nonce)s"><button>Conectar</button></form>"""
+
+
+def _same(a, b):
+    """compare_digest raises on non-ASCII str or a PIN stored as a number in the JSON; compare bytes instead."""
+    return secrets.compare_digest(str(a).encode("utf-8"), str(b).encode("utf-8"))
 
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "PanelEscritorio/2.0"
+    # Socket timeout: a client that connects and stalls (or sends a short body) no longer pins a thread forever.
+    timeout = 30
 
     def log_message(self, fmt, *args):
         pass
@@ -1997,15 +2109,25 @@ class Handler(BaseHTTPRequestHandler):
     def _authed(self):
         token = self._token()
         with CONFIG_LOCK:
-            return bool(token) and any(secrets.compare_digest(token, t) for t in CONFIG["tokens"])
+            return bool(token) and any(_same(token, t) for t in CONFIG["tokens"])
 
     def _form(self):
-        length = int(self.headers.get("Content-Length") or 0)
-        body = self.rfile.read(min(length, 65536)).decode("utf-8", "replace") if length else ""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        # A negative length used to mean "read until the client hangs up", which never came.
+        length = max(0, min(length, 65536))
+        body = self.rfile.read(length).decode("utf-8", "replace") if length else ""
         return {k: v[0] for k, v in parse_qs(body).items()}
 
     def _blocked(self):
         ip = self.client_address[0]
+        if not host_allowed(self.headers.get("Host", "")):
+            # DNS rebinding: a page on evil.example that re-points its name at this PC would be same-origin with the
+            # panel. Its requests still say "Host: evil.example", so only this PC's own names and addresses pass.
+            self._send(421, "Nombre de host no reconocido.".encode("utf-8"), "text/plain; charset=utf-8")
+            return True
         if ip_allowed(ip):
             return False
         if ip not in BLOCKED_SEEN:
@@ -2049,9 +2171,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, {"error": "sin audio"})
             # Safari asks for media in byte ranges and won't play a file served without them.
             m = re.match(r"bytes=(\d*)-(\d*)$", self.headers.get("Range", ""))
-            if m:
-                start = int(m.group(1) or 0)
-                end = min(int(m.group(2)) if m.group(2) else len(clip) - 1, len(clip) - 1)
+            if m and (m.group(1) or m.group(2)):
+                if not m.group(1):  # "bytes=-500": the last 500 bytes
+                    start, end = max(0, len(clip) - int(m.group(2))), len(clip) - 1
+                else:
+                    start = int(m.group(1))
+                    end = min(int(m.group(2)) if m.group(2) else len(clip) - 1, len(clip) - 1)
+                if start >= len(clip) or start > end:
+                    return self._send(416, b"", "audio/wav", headers={"Content-Range": "bytes */%d" % len(clip)})
                 return self._send(206, clip[start:end + 1], "audio/wav", headers={
                     "Content-Range": "bytes %d-%d/%d" % (start, end, len(clip)), "Accept-Ranges": "bytes"})
             return self._send(200, clip, "audio/wav", headers={"Accept-Ranges": "bytes"})
@@ -2109,11 +2236,16 @@ class Handler(BaseHTTPRequestHandler):
                 SPOTIFY.finish_login(params.get("code", ""), params.get("state"))
                 msg = "Listo: Spotify conectado. Ya puedes decir \"Jarvis, ponme...\". Puedes cerrar esta pestaña."
             elif params.get("client_id"):
+                if not _same(params.get("n", ""), SPOTIFY_FORM["nonce"]):
+                    raise ValueError("Pega el Client ID en el formulario de esta página.")
+                SPOTIFY_FORM["nonce"] = secrets.token_urlsafe(16)
                 return self._send(302, b"", headers={"Location": SPOTIFY.login_url(params["client_id"])})
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, KeyError, TypeError) as exc:
             msg = str(exc)
         status = "Conectado." if SPOTIFY.linked() else "Sin conectar."
-        page = SPOTIFY_PAGE % {"status": status, "msg": msg, "redirect": SPOTIFY.redirect_uri}
+        # msg can carry the callback's ?error=..., i.e. text from whoever built the URL: escape it.
+        page = SPOTIFY_PAGE % {"status": html.escape(status), "msg": html.escape(msg),
+                               "redirect": html.escape(SPOTIFY.redirect_uri), "nonce": SPOTIFY_FORM["nonce"]}
         return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
 
     def do_POST(self):
@@ -2124,22 +2256,24 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("X-Panel") != "1":
             return self._send(403, {"error": "prohibido"})
         if path == "/api/login":
-            now = time.time()
-            if now < FAILED["until"]:
-                return self._send(429, {"error": "Demasiados intentos. Espera un minuto."})
+            # Body first, then check-and-count in one locked step: checking the lockout before a slow body arrived
+            # let many parallel attempts all pass the check before any failure was counted.
             pin = self._form().get("pin", "").strip()
-            if not secrets.compare_digest(pin, CONFIG["pin"]):
-                FAILED["count"] += 1
-                if FAILED["count"] >= 5:
-                    FAILED["count"], FAILED["until"] = 0, now + 60
-                return self._send(401, {"error": "PIN incorrecto"})
-            FAILED["count"] = 0
+            with LOGIN_LOCK:
+                now = time.time()
+                if now < FAILED["until"]:
+                    return self._send(429, {"error": "Demasiados intentos. Espera un minuto."})
+                if not _same(pin, CONFIG["pin"]):
+                    FAILED["count"] += 1
+                    if FAILED["count"] >= 5:
+                        FAILED["count"], FAILED["until"] = 0, now + 60
+                    return self._send(401, {"error": "PIN incorrecto"})
+                FAILED["count"] = 0
             token = secrets.token_urlsafe(32)
             with CONFIG_LOCK:
                 CONFIG["tokens"] = (CONFIG["tokens"] + [token])[-20:]
                 # Keep devices authorised from the command line while the panel was running.
-                CONFIG["allowed_ips"] = sorted(allowed_ips())
-                save_config(CONFIG)
+                save_live_config()
             cookie = "pt=%s; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict" % token
             return self._send(200, {"ok": True}, headers={"Set-Cookie": cookie})
         if not self._authed():
@@ -2191,9 +2325,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, dict(VOICE.snapshot(), error=str(exc)))
             return self._send(200, VOICE.snapshot())
         if path == "/api/voice":
+            on = self._form().get("on") == "1"  # read the body before taking the lock every request needs
             with CONFIG_LOCK:
-                CONFIG["voice"] = self._form().get("on") == "1"
-                save_config(CONFIG)
+                CONFIG["voice"] = on
+                save_live_config()
             return self._send(200, VOICE.snapshot())
         if path == "/api/private":
             VOICE.set_private(self._form().get("on") == "1")

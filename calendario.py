@@ -42,10 +42,14 @@ def parse_day(text, today):
     m = re.search(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b", text)
     if m:
         return _date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-    m = re.search(r"\b(\d{1,2})/(\d{1,2})\b", text) or re.search(
-        r"\b(\d{1,2}) de (%s)\b" % "|".join(MONTHS), text)
+    m = re.search(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{2}|\d{4}))?\b", text) or re.search(
+        r"\b(\d{1,2}) de (%s)(?: (?:de|del) (\d{4}))?\b" % "|".join(MONTHS), text)
     if m:
         month = int(m.group(2)) if m.group(2).isdigit() else MONTHS.index(m.group(2)) + 1
+        if m.group(3):
+            # A year the user said wins: "20/12/2027" used to land on this year's 20 December.
+            year = int(m.group(3))
+            return _date(year + 2000 if year < 100 else year, month, int(m.group(1)))
         day = _date(today.year, month, int(m.group(1)))
         if day and day < today:
             day = _date(today.year + 1, month, int(m.group(1)))
@@ -53,9 +57,16 @@ def parse_day(text, today):
     m = re.search(r"\b(?:el|dia) (\d{1,2})\b", text) or re.fullmatch(r"(\d{1,2})", text)
     if m:
         n = int(m.group(1))
-        year, month = (today.year, today.month) if n >= today.day else (
-            (today.year + 1, 1) if today.month == 12 else (today.year, today.month + 1))
-        return _date(year, month, n)
+        year, month = today.year, today.month
+        if n < today.day:
+            year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+        # The next month that has that day: on 31 January "el 30" is 30 March, not "no day" (30 February).
+        for _ in range(12):
+            day = _date(year, month, n)
+            if day:
+                return day
+            year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+        return None
     if re.search(r"\bpasado manana\b", text):
         return today + datetime.timedelta(days=2)
     if re.search(r"\bmanana\b", text):
@@ -127,8 +138,11 @@ class Calendar:
             with self.opener(req, timeout=self.timeout) as resp:
                 return resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
-            if exc.code in (401, 403):
+            if exc.code == 401:
                 raise CalendarError("iCloud no acepta la contraseña de app de data/icloud.json.")
+            if exc.code == 403:
+                # A read-only or shared calendar also answers 403: it is not a wrong password.
+                raise CalendarError("iCloud no me deja escribir en ese calendario (¿es compartido o de solo lectura?).")
             raise CalendarError("iCloud ha contestado %d." % exc.code)
         except OSError as exc:
             raise CalendarError("No llego a iCloud: %s" % exc)
@@ -165,7 +179,16 @@ class Calendar:
             found.append((name, urllib.parse.urljoin(home, resp.findtext("d:href", "", NS).strip())))
         if not found:
             raise CalendarError("No tienes ningún calendario de iCloud donde apuntar eventos.")
-        return next((url for name, url in found if wanted and name == wanted), found[0][1])
+        if not wanted:
+            return found[0][1]
+        # Exact name, else a close one ("casa" for "Casa 🏠"); a name that matches nothing is an error, not a silent
+        # fall back to the first calendar, which may be someone else's shared one.
+        match = next((url for name, url in found if name == wanted), None) or next(
+            (url for name, url in found if name and (wanted in name or name in wanted)), None)
+        if not match:
+            raise CalendarError("No tienes ningún calendario de iCloud llamado «%s». Tienes: %s." % (
+                wanted, ", ".join(name or "(sin nombre)" for name, _ in found)))
+        return match
 
     def calendar_url(self):
         try:

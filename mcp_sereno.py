@@ -40,6 +40,10 @@ class PanelDown(Exception):
     pass
 
 
+class PanelSlow(PanelDown):
+    """The panel is up but the order is still running (a long on-screen task): not "the panel is down"."""
+
+
 class Panel:
     """The panel's API with a session of its own, kept on disk: logging in on every start would push the phone's and
     the tablet's sessions out of the 20 the panel keeps."""
@@ -61,11 +65,18 @@ class Panel:
             headers["X-Panel"] = "1"
         req = urllib.request.Request(self.url + path, data=body, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=60) as r:
+            # An on-screen task can take 20 steps of a few seconds each: 60 s was not enough.
+            with urllib.request.urlopen(req, timeout=180) as r:
                 return r.status, json.loads(r.read()), r.headers
         except urllib.error.HTTPError as e:
             return e.code, None, e.headers
-        except (urllib.error.URLError, OSError):
+        except TimeoutError:
+            raise PanelSlow("Sereno sigue con la orden y aún no ha contestado. No la repitas: puede hacerse dos veces.")
+        except urllib.error.URLError as e:
+            if isinstance(e.reason, TimeoutError):
+                raise PanelSlow("Sereno no ha contestado a tiempo; puede que siga con la orden. No la repitas.")
+            raise PanelDown("El panel de Sereno no está en marcha (%s). Arráncalo con «Iniciar panel.bat»." % self.url)
+        except OSError:
             raise PanelDown("El panel de Sereno no está en marcha (%s). Arráncalo con «Iniciar panel.bat»." % self.url)
 
     def _login(self):
@@ -162,7 +173,9 @@ def main():
         except ValueError:
             out = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "JSON inválido"}}
         else:
-            out = handle(msg, panel)
+            # A JSON array or a bare value used to raise here and end the server.
+            out = handle(msg, panel) if isinstance(msg, dict) else {
+                "jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Petición no válida"}}
         if out:
             sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
             sys.stdout.flush()
