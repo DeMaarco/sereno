@@ -2,6 +2,9 @@ param([int]$ParentPid = 0, [string]$CoverPath = "")
 
 # Reads what Windows' media overlay knows (Spotify, browsers, any app) and prints one JSON line per second.
 $ErrorActionPreference = 'Stop'
+# The panel reads this pipe as UTF-8; Windows PowerShell writes the console code page by default, which turned
+# "Rosalía" into "Rosal?a".
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
     $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]

@@ -22,7 +22,8 @@ ALIASES = {"desktop": "escritorio", "documents": "documentos", "downloads": "des
            "pictures": "imagenes", "music": "musica", "video": "videos"}
 # Opening these from a misheard order would run code; programs go through the Start menu instead.
 RUNNABLE = {".exe", ".bat", ".cmd", ".com", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".msi", ".scr", ".reg",
-            ".hta", ".cpl", ".jar", ".py"}
+            ".hta", ".cpl", ".jar", ".py", ".pyw", ".lnk", ".url", ".pif", ".msc", ".wsh", ".psm1", ".psd1", ".scf",
+            ".application", ".appref-ms", ".msp", ".gadget", ".inf", ".settingcontent-ms", ".library-ms"}
 BAD_NAME = re.compile(r'[<>:"|?*\x00-\x1f]')
 SPOKEN_NAMES = {"escritorio": "el Escritorio", "documentos": "Documentos", "descargas": "Descargas",
                 "imagenes": "Imágenes", "musica": "Música", "videos": "Vídeos"}
@@ -59,8 +60,10 @@ def resolve(ruta):
     key = ALIASES.get(key, key)
     if key not in KNOWN:
         raise ValueError("Solo puedo tocar tus carpetas: Escritorio, Documentos, Descargas, Imágenes, Música o Vídeos.")
-    rest = parts[1:]
-    if any(p in (".", "..") or BAD_NAME.search(p) for p in rest):
+    # Windows drops trailing dots and spaces from names: "run.bat." is created as run.bat, which slipped past the
+    # extension checks (splitext gave "."). Use the name Windows will actually use.
+    rest = [p if p in (".", "..") else p.rstrip(" .") for p in parts[1:]]
+    if any(not p or p in (".", "..") or BAD_NAME.search(p) for p in rest):
         raise ValueError("Ese nombre no vale para una carpeta o archivo.")
     base = os.path.normpath(known_folder(key))
     path = os.path.normpath(os.path.join(base, *rest))
@@ -122,6 +125,9 @@ def list_folder(ruta):
 
 def move(ruta, destino):
     src, key = resolve(ruta)
+    if src == os.path.normpath(known_folder(key)):
+        # Like recycle(): a misheard "mueve Música a..." must not carry the whole folder away.
+        raise ValueError("No voy a mover la carpeta %s entera." % SPOKEN_NAMES[key].replace("el ", ""))
     if not os.path.exists(src):
         raise ValueError("No existe %s." % _say(src, key))
     dst, dkey = resolve(destino)

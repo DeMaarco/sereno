@@ -64,9 +64,12 @@ class Spotify:
             return {}
 
     def _save(self, data):
+        # Temp file + replace: a crash mid-write used to leave a broken file that reads as "not linked".
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        with open(self.path, "w", encoding="utf-8") as f:
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f)
+        os.replace(tmp, self.path)
 
     def linked(self):
         return bool(self._load().get("refresh_token"))
@@ -141,10 +144,17 @@ class Spotify:
         words = set(_words(query)) - FILLER
         if not words:
             return None
+        mine = []
         try:
-            mine = [p for p in self._api("GET", "/me/playlists?limit=50").get("items", []) if p]
+            # Every page, not only the first 50: "mi lista X" beyond them answered "no encuentro ninguna lista tuya".
+            for offset in range(0, 1000, 50):
+                page = self._api("GET", "/me/playlists?limit=50&offset=%d" % offset) or {}
+                mine += [p for p in page.get("items", []) if p]
+                if not page.get("next"):
+                    break
         except urllib.error.HTTPError:  # linked before playlist access was asked for
-            return None
+            if not mine:
+                return None
         best = max(mine, key=lambda p: len(words & set(_words(p["name"]))), default=None)
         # Most of what was said must be in the name: one shared word ("éxitos") is not "my playlist".
         if best and len(words & set(_words(best["name"]))) >= 0.6 * len(words):
@@ -201,16 +211,22 @@ class Spotify:
                 return "No encuentro ninguna lista tuya que se llame así."
             return "No encuentro %s en Spotify." % query
         body, label = found
-        device = self._device()
-        if not device:
-            return "He abierto Spotify pero no responde todavía. Pídemelo otra vez en unos segundos."
-        try:
-            self._api("PUT", "/me/player/play?device_id=" + device, body)
-        except urllib.error.HTTPError as e:
-            if e.code == 403:
-                return "Spotify no me deja controlar la reproducción: hace falta Premium."
-            raise
-        return "Pongo %s." % label
+        for attempt in range(2):
+            device = self._device()
+            if not device:
+                if not self.can_open():
+                    # During a game nothing is opened, so do not claim it was.
+                    return "Ahora mismo no abro Spotify para no molestar en la partida; ábrelo tú y pídemelo otra vez."
+                return "He abierto Spotify pero no responde todavía. Pídemelo otra vez en unos segundos."
+            try:
+                self._api("PUT", "/me/player/play?device_id=" + device, body)
+                return "Pongo %s." % label
+            except urllib.error.HTTPError as e:
+                if e.code == 403:
+                    return "Spotify no me deja controlar la reproducción: hace falta Premium."
+                # 404: the device went away between listing it and playing on it; look for it once more.
+                if e.code != 404 or attempt:
+                    raise
 
 
 YT_HEADERS = {"User-Agent": "Mozilla/5.0", "Accept-Language": "es-ES"}

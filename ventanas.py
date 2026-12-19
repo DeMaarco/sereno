@@ -43,8 +43,9 @@ def norm(text):
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 .]", " ", text)).strip()
 
 
-def web_url(spoken):
-    """Address to open for a spoken site: known name, an address as said ("marca.com"), or the first search hit."""
+def web_url(spoken, known=None):
+    """Address to open for a spoken site: known name, an address as said ("marca.com"), or the first search hit.
+    known: {name: address} of the sites the user visits (browser_sites())."""
     raw = (spoken or "").strip()
     if re.match(r"^https?://[^\s/]+\.[^\s]+$", raw):
         return raw
@@ -54,11 +55,90 @@ def web_url(spoken):
         raise ValueError("No sé qué web abrir.")
     if q in SITES:
         return SITES[q]
+    mine = {norm(name): url for name, url in (known or {}).items()}
+    if q in mine:
+        return mine[q]
     compact = q.replace(" punto ", ".").replace(" ", "")
     if re.match(r"^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(/\S*)?$", compact):
         return "https://" + compact
     # DuckDuckGo's "!ducky" jumps straight to the first result, so "abre la web del Real Madrid" lands on the site.
     return "https://duckduckgo.com/?q=" + quote_plus("!ducky " + q)
+
+
+# Chromium browsers' default profiles: their history says which sites the user visits and what they are called.
+PROFILES = [os.path.join(os.environ.get("LOCALAPPDATA", ""), *p, "User Data", "Default") for p in (
+    ("imput", "Helium"), ("Google", "Chrome"), ("Microsoft", "Edge"), ("BraveSoftware", "Brave-Browser"),
+    ("Vivaldi",))]
+# Page names shared by many sites, not a site's name: learnt, they would rename everyday talk.
+GENERIC = re.compile(r"^(inicio|inicia sesion|iniciar sesion|login|log in|sign in|home|search|buscar|free|panel"
+                     r"|nueva pestana|new tab)$")
+TITLE_PARTS = re.compile(r"\s+[|·•–—/-]\s+|:\s+")
+
+
+def browser_sites(profiles=None, top=60):
+    """{name: address} of the most visited sites and the bookmarks: "OCINE Serrallo" -> tickets.ocineserrallo.es.
+    A site's name is the part of the title most of its pages share ("... - Gmail"), so what a page says (a post, an
+    address in the inbox's title) never becomes a name. Read from a copy: the browser keeps its history locked."""
+    import json
+    import shutil
+    import sqlite3
+    import tempfile
+    titles, visited, marked = {}, [], []
+    for prof in profiles if profiles is not None else PROFILES:
+        rows = []
+        if os.path.exists(os.path.join(prof, "History")):
+            with tempfile.TemporaryDirectory() as tmp:
+                copy = os.path.join(tmp, "History")
+                shutil.copyfile(os.path.join(prof, "History"), copy)
+                db = sqlite3.connect(copy)
+                try:
+                    rows = db.execute("select url, title from urls where title != '' "
+                                      "order by visit_count desc limit 3000").fetchall()
+                finally:
+                    db.close()
+        marks = []
+        try:
+            with open(os.path.join(prof, "Bookmarks"), encoding="utf-8") as f:
+                stack = [r for r in json.load(f).get("roots", {}).values() if isinstance(r, dict)]
+        except (OSError, ValueError):
+            stack = []
+        while stack:
+            node = stack.pop()
+            if node.get("type") == "url":
+                marks.append((node.get("url", ""), node.get("name", "")))
+            stack += node.get("children", [])
+        for seen, pages in ((visited, rows), (marked, marks)):
+            for url, title in pages:
+                m = re.match(r"^https?://([^/:]+)", url or "")
+                if not m:
+                    continue
+                host = m.group(1).lower()
+                if host not in seen:
+                    seen.append(host)
+                titles.setdefault(host, [])
+                if len(titles[host]) < 50:
+                    titles[host].append(title)
+    found = {}
+    for host in dict.fromkeys(visited[:top] + marked):
+        counts = {}
+        for title in titles[host]:
+            parts = {p.strip() for p in TITLE_PARTS.split(re.sub(r"^\(\d+\)\s*", "", title))}
+            for part in parts:
+                if 3 <= len(part) <= 30 and len(part.split()) <= 4 and not re.search(r"[\d@\"“”]", part):
+                    counts[part] = counts.get(part, 0) + 1
+        need = len(titles[host]) // 2 + 1
+        best = sorted((p for p, c in counts.items() if c >= need), key=lambda p: (-counts[p], len(p)))
+        best = [p for p in best if not GENERIC.match(norm(p))]
+        if best and best[0] not in found:
+            found[best[0]] = "https://" + host
+    return found
+
+
+def site_names(address):
+    """SITES names of an address ("web.whatsapp.com" -> ["whatsapp"]): the brain sends a site it knows as its address,
+    and the installed app should still win over the browser."""
+    host = re.sub(r"^(https?://)?(www\.)?", "", (address or "").strip().lower()).split("/")[0]
+    return [name for name, url in SITES.items() if host and re.sub(r"^https://(www\.)?", "", url).split("/")[0] == host]
 
 
 def match_windows(name, windows, closing=False):
@@ -160,3 +240,34 @@ def run(action, name=None):
     verb = {"cerrar": "Cierro", "minimizar": "Minimizo", "maximizar": "Maximizo", "restaurar": "Restauro",
             "enfocar": "Te pongo"}[action]
     return "%s %s." % (verb, name)
+
+
+# Keys for the short moves ("baja", "atrás"), sent to the window in front as the user would press them. None of them
+# can lose anything: no Ctrl+W, Alt+F4 or Supr.
+NAV_KEYS = {"pagina_abajo": [(0x22,)], "pagina_arriba": [(0x21,)], "abajo": [(0x28,)] * 3, "arriba": [(0x26,)] * 3,
+            "final": [(0x11, 0x23)], "principio": [(0x11, 0x24)], "atras": [(0x12, 0x25)], "adelante": [(0x12, 0x27)],
+            "recargar": [(0x74,)], "nueva_pestana": [(0x11, 0x54)], "pestana_siguiente": [(0x11, 0x09)],
+            "pestana_anterior": [(0x11, 0x10, 0x09)]}
+
+
+# Windows where "baja" means the page: browsers, documents, PDFs and folders.
+READING = {"chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "helium", "zen", "librewolf", "winword",
+           "powerpnt", "excel", "acrord32", "acrobat", "sumatrapdf", "explorer", "notepad", "onenote", "obsidian"}
+
+
+def front_is_reading():
+    hwnd = user32.GetForegroundWindow()
+    return bool(hwnd) and _process_name(hwnd).lower() in READING
+
+
+def press(*vks):
+    for vk in vks:
+        user32.keybd_event(vk, 0, 0, 0)
+    for vk in reversed(vks):
+        user32.keybd_event(vk, 0, 2, 0)
+
+
+def navigate(key, count=1):
+    for _ in range(count):
+        for keys in NAV_KEYS[key]:
+            press(*keys)

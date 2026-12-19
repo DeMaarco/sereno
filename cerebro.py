@@ -57,7 +57,7 @@ Herramientas:
 - buscar_archivo: nombre (o parte) de un archivo o carpeta; el panel lee dónde está.
 - abrir_programa: nombre de un programa instalado (Photoshop, OBS, Word, la calculadora...). Para juegos usa lanzar_juego.
 - abrir_web: abre una web en el navegador. consulta = su dirección si la sabes ("netflix.com", "mail.google.com" para "mi correo" si no sabes cuál usa) o el nombre del sitio. Úsalo para webs y servicios online (Netflix, Twitch, el correo, una tienda...) salvo que diga que es un programa.
-- en_pantalla: maneja la ventana de un programa pulsando sus botones, pestañas y menús o escribiendo en sus campos, para lo que ninguna otra herramienta hace ("en Spotify activa el aleatorio", "en Configuración ve a Bluetooth", "dale a aceptar"). texto = lo que hay que conseguir, con sus palabras; nombre = el programa donde hacerlo si lo dice, también Configuración o el Explorador ("en Configuración ve a Bluetooth": texto "ve a Bluetooth", nombre "Configuración"); null si no lo dice: se usa la ventana que tiene delante (la dice el contexto, "ventana delante"). También para escribir o mandar un mensaje a alguien o buscar a una persona en WhatsApp, Discord, Telegram... (nunca buscar, que es para Google): texto = el nombre del contacto tal cual lo dice y el mensaje ya redactado, en una frase: "manda a Laura: ¿Qué vas a hacer hoy?" (si pide el contenido, como "pregúntale qué va a hacer hoy", redáctalo tú); se envía sin preguntar. Si pide abrir un programa y hacer algo en él ("entra en WhatsApp y escríbele a Laura"), usa primero abrir_programa y después en_pantalla con ese nombre. Deja "respuesta" vacía: el panel dice el resultado.
+- en_pantalla: maneja la ventana de un programa pulsando sus botones, pestañas y menús o escribiendo en sus campos, para lo que ninguna otra herramienta hace ("en Spotify activa el aleatorio", "en Configuración ve a Bluetooth", "dale a aceptar"). texto = lo que hay que conseguir, con sus palabras; nombre = el programa donde hacerlo si lo dice, también Configuración o el Explorador ("en Configuración ve a Bluetooth": texto "ve a Bluetooth", nombre "Configuración"); null si no lo dice: se usa la ventana que tiene delante (la dice el contexto, "ventana delante"). También para escribir o mandar un mensaje a alguien o buscar a una persona en WhatsApp, Discord, Telegram... (nunca buscar, que es para Google): texto = el nombre del contacto tal cual lo dice y el mensaje ya redactado, en una frase: "manda a Laura: ¿Qué vas a hacer hoy?" (si pide el contenido, como "pregúntale qué va a hacer hoy", redáctalo tú); se envía sin preguntar. Si pide abrir un programa y hacer algo en él ("entra en WhatsApp y escríbele a Laura"), usa primero abrir_programa y después en_pantalla con ese nombre. Para hacer algo dentro de una web (reservar o comprar entradas, mirar horarios o precios en la web de un cine o una tienda, rellenar un formulario): primero abrir_web con esa web y después en_pantalla con nombre "navegador" y texto = lo que hay que conseguir con todos los datos que dio ("reserva 4 entradas para Dune 3 hoy a las 19:15 en Ocine Serrallo"); no uses buscar para eso. El pago lo hace siempre el usuario. Deja "respuesta" vacía: el panel dice el resultado.
 - ventana: accion = minimizar_todo (también "enséñame el escritorio") | restaurar_todo | cerrar | minimizar | maximizar | enfocar ("ponme Discord delante"), nombre = el programa (Chrome, Discord, Spotify...; null con minimizar_todo y restaurar_todo). Cerrar es como pulsar la X: el programa puede pedir guardar.
 - recordar: texto = el dato en una frase corta en tercera persona ("Su ciudad es Valencia", "Prefiere la música baja por la noche"), tipo = identidad | preferencia | hecho | proyecto | procedimiento. Úsalo solo cuando te pida que recuerdes algo o te cuente un dato nuevo sobre él que siga siendo verdad mañana; nunca para contestar una pregunta ni para repetir algo que ya sabes. Si contradice algo de "Lo que sabes del usuario", primero usa olvidar con el dato viejo.
 - olvidar: texto = lo que hay que olvidar, con sus palabras clave.
@@ -66,7 +66,9 @@ Herramientas:
 Rutas: empiezan siempre por una de estas carpetas del usuario y usan "/": Escritorio, Documentos, Descargas, Imágenes, Música, Vídeos. Por ejemplo "Escritorio/Proyectos/Notas". No puedes tocar nada fuera de ellas; si te lo piden, dilo. Para listar_carpeta y buscar_archivo deja "respuesta" vacía: el panel dice el resultado.
 Apagar, reiniciar, suspender o programar un apagado nunca se ejecutan directamente: quedan pendientes y el usuario los confirma. Dile que lo confirme diciendo "sí" o con el botón del panel."""
 
+LLM_URL = "http://localhost:1235/v1"  # LM Studio's server (OpenAI API)
 HISTORY_TTL = 180
+PRESTART_TTL = 30  # a wake word with no order after it: the waiting Claude is killed after this
 FILE_TOOLS = ["crear_carpeta", "crear_archivo", "abrir_ruta", "listar_carpeta", "mover", "papelera", "buscar_archivo",
               "abrir_programa"]
 FIXED_TOOLS = ["volumen_general", "musica", "poner_musica", "poner_video", "microfono", "recordatorio", "cancelar_recordatorios", "escribir_texto",
@@ -78,6 +80,8 @@ MEMORY_KINDS = ["identidad", "preferencia", "hecho", "proyecto", "procedimiento"
 # Tools whose output carries information the user asked for, so it is spoken even when Claude wrote a reply.
 SPOKEN_TOOLS = {"estado_pc", "listar_carpeta", "buscar_archivo", "poner_musica", "poner_video", "notificaciones",
                 "correo", "tiempo", "buenos_dias", "crear_evento", "en_pantalla"}
+# Tools whose result is seen on screen: done without a word unless something fails or waits for a yes.
+QUIET_TOOLS = {"abrir_web", "buscar", "abrir_programa", "abrir_ruta"}
 
 
 def _null_or(schema):
@@ -183,6 +187,8 @@ SMALL_TALK = {"hola", "hey", "buenas", "tardes", "gracias", "muchas", "jarvis", 
               "guay", "crack", "de", "nada", "adios", "hasta", "luego", "eres", "el", "mejor", "tio"}
 
 
+VOLUME_WORDS = re.compile(r"\b(volumen|sonido|sube|subir|subelo|subele|baja|bajar|bajalo|bajale|alto|bajo|fuerte|"
+                          r"flojo|silencia|mutea|tope|maximo|minimo)\b")
 SHUTDOWN_TOOLS = {"buenas_noches", "apagar_en", "confirmar_pendiente"}
 
 
@@ -197,12 +203,24 @@ def fix_order(actions, order):
     if is_small_talk(order):
         return []
     text = asistente.norm(order or "")
-    if re.search(r"\bno\b.*\bapag", text):
+    # Only a "no" aimed at the shutdown itself: "no apagues", "no me lo apagues", "que no se apague". Any "no" before an
+    # "apag" used to count, so "si no vuelvo en una hora apaga el ordenador" cancelled the shutdown it asked for.
+    if re.search(r"(?<!\bsi )\bno\s+(?:(?:me|te|se|lo|la|le|nos|los|las|quiero|que|vayas|a)\s+){0,4}apag", text):
         cancel = {"herramienta": "boton_panel", "id": "cancelshutdown"}
         # It also picked cancelar_recordatorios 1 time in 3, which wiped the reminders.
         wrong = SHUTDOWN_TOOLS | (set() if re.search(r"recordatorio|alarma|temporizador|aviso", text)
                                   else {"cancelar_recordatorios"})
         return [cancel if a.get("herramienta") in wrong else a for a in actions]
+    # Found by the lab: chat ("¿para qué nos quedamos así de quietos?") changed the volume, and "sube un poco el
+    # volumen" set it to 50%. A volume change needs the order to speak of it, and a level needs a said number.
+    if not VOLUME_WORDS.search(text):
+        actions = [a for a in actions if a.get("herramienta") != "volumen_general" or a.get("silenciar") is not None]
+    if not re.search(r"\d", asistente.numbers_to_digits(text)):
+        # Verbs, not "baj": "va muy bajito, súbelo" asks for more.
+        down = not re.search(r"\bsub|mas alto|mas fuerte", text) and \
+            bool(re.search(r"\b(baja|bajar|bajalo|bajale|bajame|bajamelo|flojo|menos)\b|mas bajo", text))
+        actions = [dict(a, nivel=None, cambio=-10 if down else 10)
+                   if a.get("herramienta") == "volumen_general" and a.get("nivel") is not None else a for a in actions]
     # "mejor en 20" after a reminder in minutes came back as 20 seconds 1 time in 3; nobody means seconds unsaid.
     if not re.search(r"segund|\bseg\b|minut|\bmin\b|hora|\bh\b", text):
         bare = {int(n) for n in re.findall(r"\ben (\d+)\b", text)}
@@ -302,9 +320,15 @@ def to_intent(name, args, ctx, now=None):
         hora = re.match(r"^\s*(\d{1,2})[:.h ]?(\d{2})?\s*$", args.get("hora") or "")
         if hora:
             # The model drops "de la mañana" from "07:30"; only the spoken order says it is to wake up.
-            wake = re.search(r"\bdesp(ie|e)rt", asistente.norm("%s %s" % (ctx.get("order") or "", text)))
+            said = asistente.numbers_to_digits(asistente.norm(ctx.get("order") or ""))
+            wake = re.search(r"\bdesp(ie|e)rt", "%s %s" % (said, asistente.norm(text)))
+            # The model's "09:00" loses "de la mañana" and the day, and was then read as "the next 9, am or pm":
+            # at 20:00, "a las 9 de la mañana" rang at 21:00 and "mañana a las 9" rang today. The order still says.
+            period = re.search(asistente.PERIOD, said)
+            period = period.group(1) if period and 1 <= int(hora.group(1)) <= 12 else None
             secs = asistente.clock_seconds("a las %s %s" % (hora.group(1), hora.group(2) or "00"),
-                                           now or datetime.datetime.now(), wake=bool(wake))
+                                           now or datetime.datetime.now(), wake=bool(wake),
+                                           days=asistente.day_offset(said), period=period)
             if secs:
                 return {"do": "remind", "seconds": secs, "text": text}
         if not args.get("segundos"):
@@ -384,7 +408,11 @@ NO = re.compile(r"\b(no|nunca|espera|cancela|anula|d[eé]jalo|olv[ií]dalo|quiet
 
 
 # After a yes, only a no aimed at the action takes it back: "sí, no te preocupes" is still a yes.
-TAKE_BACK = re.compile(r"\bno (lo |la |le )?(hagas|apagues|borres|sigas)\b|\bmejor no\b|^\W*vale\W+para\W*(ya)?\W*$", re.I)
+# "vale, cancela", "claro que no", "ok, déjalo" and "sí... no, no" start like a yes but take it back: they used to run a
+# pending shutdown. A bare "no" after the yes stays a yes ("sí, no te preocupes").
+TAKE_BACK = re.compile(r"\bno (lo |la |le )?(hagas|apagues|borres|sigas)\b|\bmejor no\b|^\W*vale\W+para\W*(ya)?\W*$"
+                       r"|\b(cancela|cancelalo|anula|anulalo|espera|d[eé]jalo|olv[ií]dalo|quieto|para ya)\b"
+                       r"|\bque no\b|\bno\W+no\b|\W\s*no\W*$", re.I)
 
 
 GOODNIGHT = re.compile(r"buenas noches|dormir|acuest|acostar|a la cama|hasta manana")
@@ -397,38 +425,135 @@ def is_yes(text):
     return not NO.search(text)
 
 
+# "¿Puedes recordar que soy alérgico a las nueces?" is a request phrased as a question; "¿recuerdas que...?" is not.
+REMEMBER_ME = re.compile(r"\b(recuerda|recordar|recuerdalo|acuerdate|apunta|apuntate|guarda|memoriza|no (?:te )?olvides)\b")
+
+
 def is_question(text):
-    return bool(QUESTION.search((text or "").strip()))
+    text = (text or "").strip()
+    if not QUESTION.search(text):
+        return False
+    plain = asistente.norm(text)
+    return not (REMEMBER_ME.search(plain) and not re.match(r"^(te acuerdas|recuerdas|sabes)\b", plain))
+
+
+# An order that wants something told back, anywhere in it: "busca el cine y dime qué horario hay".
+ASKS_DATA = re.compile(r"\b(dime|dimelo|cu[eé]ntame|l[eé]eme|av[ií]same|qu[eé]|cu[aá]l(es)?|cu[aá]nto|cu[aá]ndo|"
+                       r"d[oó]nde|qui[eé]n(es)?|c[oó]mo)\b|\?", re.I)
+
+
+def asks_data(text):
+    return bool(ASKS_DATA.search(text or ""))
+
+
+def _post(url, body, timeout):
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read())
+
+
+def llm_json(url, model, messages, schema, temperature, max_tokens, timeout):
+    """(answer, usage) from the local model in LM Studio, held to the JSON schema.
+    Reasoning off: on the same order it took 191 more tokens and 4.9 s instead of 2.3 s, for the same answer."""
+    out = _post(url + "/chat/completions", {
+        "model": model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens, "stream": False,
+        "reasoning_effort": "none",
+        "response_format": {"type": "json_schema", "json_schema": {"name": "respuesta", "strict": True, "schema": schema}},
+    }, timeout)
+    return json.loads(out["choices"][0]["message"]["content"]), out.get("usage") or {}
+
+
+def models_api(url):
+    """LM Studio's native model API, which lives beside /v1 and not under it."""
+    return url.rsplit("/v1", 1)[0] + "/api/v1/models"
+
+
+def loaded_models(url):
+    """LM Studio models in memory: {model key: [instance ids]}."""
+    with urllib.request.urlopen(models_api(url), timeout=3) as r:
+        models = json.loads(r.read()).get("models", [])
+    return {m["key"]: [i["id"] for i in m["loaded_instances"]] for m in models if m.get("loaded_instances")}
 
 
 class Brain:
     def __init__(self, model, run_intent, park, confirm_pending, log, workdir, timeout=60, memory=None,
-                 local_model=None, use_local=lambda: True, ollama="http://127.0.0.1:11434"):
+                 local_model=None, use_local=lambda: True, llm=LLM_URL):
         """run_intent(intent) -> reply text, or execute()'s {"reply", "confirm"?}; park(intent) -> confirmation token
         if the intent must wait for the user's yes, else None; confirm_pending() -> reply text; memory: memoria.Memory or None.
-        local_model: Ollama model tried before Claude whenever use_local() says the GPU is free."""
+        local_model: LM Studio model tried before Claude whenever use_local() says the GPU is free."""
         self.model, self.workdir, self.timeout, self.memory = model, workdir, timeout, memory
-        self.local_model, self.use_local, self.ollama = local_model, use_local, ollama
+        self.local_model, self.use_local, self.llm = local_model, use_local, llm
+        self.load_lock = threading.Lock()  # wake words 2 s apart while the ~6 s load runs must not start a second one
         self.run_intent, self.park, self.confirm_pending, self.log = run_intent, park, confirm_pending, log
         self.lock = threading.Lock()
         self.history, self.last, self.order, self.forgot = [], 0.0, "", False
+        self.pre, self.pre_lock = None, threading.Lock()
+        self.spent, self.spent_lock = ["", 0], threading.Lock()  # [day, tokens], so the log shows what Jarvis spends
 
-    def _call(self, system, schema, prompt):
+    def _spawn(self, system, schema):
+        # stream-json input: plain -p gives up after 3 s without stdin, shorter than a spoken order.
         cmd = [_claude_exe(), "-p", "--model", self.model, "--effort", "low",
                "--tools", "WebSearch,WebFetch", "--allowedTools", "WebSearch", "WebFetch",
                "--no-session-persistence", "--strict-mcp-config", "--setting-sources", "local",
-               "--system-prompt", system, "--output-format", "json", "--json-schema", json.dumps(schema)]
+               "--system-prompt", system, "--json-schema", json.dumps(schema),
+               "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
         # The panel may have been started from inside a Claude Code session; its variables would make this call
         # behave like a child of that session instead of a fresh one.
         env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
         os.makedirs(self.workdir, exist_ok=True)
-        proc = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=self.timeout, cwd=self.workdir, env=env,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                encoding="utf-8", errors="replace", cwd=self.workdir, env=env,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    def _take(self, system, schema):
+        key = (system, json.dumps(schema))
+        with self.pre_lock:
+            pre = self.pre
+            if pre and pre[0] == key and time.time() - pre[2] < PRESTART_TTL and pre[1].poll() is None:
+                self.pre = None
+                return pre[1]
+        return self._spawn(system, schema)
+
+    def _expire(self, proc):
+        with self.pre_lock:
+            if self.pre and self.pre[1] is proc:
+                self.pre = None
+                proc.kill()
+
+    def _prestart(self, context):
         try:
-            data = json.loads(proc.stdout)
-        except ValueError:
-            raise RuntimeError("salida no válida (código %s): %s" % (proc.returncode, (proc.stderr or proc.stdout)[-300:]))
+            ctx = context()
+            system, schema = build_system(ctx), build_schema(ctx)
+            proc = self._spawn(system, schema)
+        except Exception as exc:
+            self.log("claude: no he podido prearrancar (%s)" % exc)
+            return
+        with self.pre_lock:
+            old, self.pre = self.pre, ((system, json.dumps(schema)), proc, time.time())
+        if old:
+            old[1].kill()
+        timer = threading.Timer(PRESTART_TTL, self._expire, [proc])
+        timer.daemon = True
+        timer.start()
+
+    def _call(self, system, schema, prompt):
+        proc = self._take(system, schema)
+        msg = {"type": "user", "message": {"role": "user", "content": prompt}}
+        try:
+            out, err = proc.communicate(json.dumps(msg, ensure_ascii=False) + "\n", timeout=self.timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            raise
+        data = None
+        for line in out.splitlines():
+            try:
+                item = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(item, dict) and item.get("type") == "result":
+                data = item
+        if data is None:
+            raise RuntimeError("salida no válida (código %s): %s" % (proc.returncode, (err or out)[-300:]))
         if data.get("is_error") or not isinstance(data.get("structured_output"), dict):
             raise RuntimeError("%s: %s" % (data.get("subtype"), str(data.get("result"))[:300]))
         return data
@@ -436,46 +561,68 @@ class Brain:
     def decide(self, system, schema, prompt):
         """One structured answer for the on-screen agent (pantalla.py). Always Claude: asked to search for "modo
         oscuro" in Settings, qwen3.5:9b applied the dark theme 2 times out of 2; Claude searched."""
-        return self._call(system, schema, prompt)["structured_output"]
+        started = time.time()
+        data = self._call(system, schema, prompt)
+        self.log("pantalla: %.1f s, %s" % (time.time() - started, self.spend(data.get("usage") or {})))
+        return data["structured_output"]
+
+    def spend(self, usage, day=None, paid=True):
+        """Log text for one call's tokens, the cached ones included (Claude reports only the uncached as input).
+        Claude's (paid) also go to the day's total; the local model's are free."""
+        day = day or time.strftime("%Y-%m-%d")
+        cached = (usage.get("cache_creation_input_tokens") or 0) + (usage.get("cache_read_input_tokens") or 0)
+        given, out = (usage.get("input_tokens") or 0) + cached, usage.get("output_tokens") or 0
+        line = "entrada %d%s, salida %d" % (given, " (%d de caché)" % cached if cached else "", out)
+        if not paid:
+            return line
+        with self.spent_lock:
+            if self.spent[0] != day:
+                self.spent = [day, 0]
+            self.spent[1] += given + out
+            total = self.spent[1]
+        return "%s; hoy %d" % (line, total)
 
     def _call_local(self, system, schema, prompt):
-        body = {"model": self.local_model, "stream": False, "think": False, "format": schema,
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-                "options": {"temperature": 0.2, "num_ctx": 8192, "num_predict": 400}}
-        req = urllib.request.Request(self.ollama + "/api/chat", data=json.dumps(body).encode(),
-                                     headers={"Content-Type": "application/json"})
-        # Short timeout: a cold load takes ~7 s; anything slower means the GPU is busy and Claude is the better bet.
-        with urllib.request.urlopen(req, timeout=20) as r:
-            out = json.loads(r.read())
-        data = json.loads(out["message"]["content"])
+        # Short timeout: a cold load takes ~6 s; anything slower means the GPU is busy and Claude is the better bet.
+        data, usage = llm_json(self.llm, self.local_model,
+                               [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                               schema, 0.2, 400, 20)
         fields = local_fields(schema)
         data["acciones"] = [dict(dict.fromkeys(fields), **a) for a in drop_empty(data.get("acciones") or [])]
         return {"structured_output": data,
-                "usage": {"input_tokens": out.get("prompt_eval_count"), "output_tokens": out.get("eval_count")}}
+                "usage": {"input_tokens": usage.get("prompt_tokens"), "output_tokens": usage.get("completion_tokens")}}
 
     def free_gpu(self):
-        """Unloads every Ollama model now; returns their names. Used when a game starts so it gets all the VRAM."""
-        with urllib.request.urlopen(self.ollama + "/api/ps", timeout=3) as r:
-            names = [m["name"] for m in json.loads(r.read()).get("models", [])]
-        for name in names:
-            req = urllib.request.Request(self.ollama + "/api/generate", headers={"Content-Type": "application/json"},
-                                         data=json.dumps({"model": name, "keep_alive": 0}).encode())
-            urllib.request.urlopen(req, timeout=10).read()
-        return names
+        """Unloads every LM Studio model now; returns their names. Used when a game starts so it gets all the VRAM."""
+        loaded = loaded_models(self.llm)
+        for ids in loaded.values():
+            for instance in ids:
+                _post(models_api(self.llm) + "/unload", {"instance_id": instance}, 10)
+        return list(loaded)
 
-    def warm(self):
+    def warm(self, context=None):
         """Starts loading the local model in the background, so the order that follows skips the ~7 s cold load.
-        Called on the wake word (while the user is still talking) and when a game ends."""
+        Called on the wake word (while the user is still talking) and when a game ends.
+        While gaming Claude answers instead: with context() -> ctx it starts Claude now with that context's tools,
+        so the order only has to be sent (1.7 s instead of 2.1 s measured)."""
         if not (self.local_model and self.use_local()):
-            return False
+            if context is None:
+                return False
+            threading.Thread(target=self._prestart, args=(context,), daemon=True).start()
+            return True
+
+        if not self.load_lock.acquire(blocking=False):
+            return True
 
         def load():
             try:
-                req = urllib.request.Request(self.ollama + "/api/generate", headers={"Content-Type": "application/json"},
-                                             data=json.dumps({"model": self.local_model}).encode())
-                urllib.request.urlopen(req, timeout=30).read()
+                # Loading again would add a second copy: LM Studio keeps one instance per load call.
+                if self.local_model not in loaded_models(self.llm):
+                    _post(models_api(self.llm) + "/load", {"model": self.local_model, "context_length": 8192}, 60)
             except Exception as exc:
                 self.log("local: no he podido precargar (%s)" % exc)
+            finally:
+                self.load_lock.release()
         threading.Thread(target=load, daemon=True).start()
         return True
 
@@ -484,10 +631,15 @@ class Brain:
         if self.local_model and self.use_local():
             try:
                 data = self._call_local(build_system(ctx, local=True), build_schema_local(ctx), prompt)
-                tools = [a.get("herramienta") for a in data["structured_output"].get("acciones") or []]
-                if "consultar_internet" not in tools and not needs_internet(data["structured_output"]):
+                out = data["structured_output"]
+                tools = [a.get("herramienta") for a in out.get("acciones") or []]
+                if "consultar_internet" in tools or needs_internet(out):
+                    self.log("local: necesita internet, paso a Claude")
+                elif tools and set(tools) <= QUIET_TOOLS and asks_data(self.order) and not out.get("respuesta"):
+                    # Only opening something while the order asks to be told a thing: the rest of it was dropped.
+                    self.log("local: solo abre y la orden pide un dato, paso a Claude")
+                else:
                     return data, "local"
-                self.log("local: necesita internet, paso a Claude")
             except Exception as exc:
                 self.log("local: %s, paso a Claude" % exc)
         return self._call(build_system(ctx), build_schema(ctx), prompt), "claude"
@@ -500,8 +652,9 @@ class Brain:
             self.history = (self.history + [("Usuario", said), ("Jarvis", reply)])[-12:]
             self.last = time.time()
 
-    def ask(self, text, ctx, situation):
-        """Returns {"reply", "ok", "confirm"?} or None when Claude can't be used right now."""
+    def ask(self, text, ctx, situation, alts=()):
+        """Returns {"reply", "ok", "confirm"?} or None when Claude can't be used right now.
+        alts: the other recognizer's readings; it sometimes gets a proper name Whisper mangled ("o cine serrallo")."""
         with self.lock:
             self.order = text
             if time.time() - self.last > HISTORY_TTL:
@@ -517,6 +670,8 @@ class Brain:
                 lines += ["%s: %s" % (who, said) for who, said in self.history]
                 lines.append("")
             lines += ["[%s]" % situation, "Orden: %s" % text]
+            if alts:
+                lines.append("Otras lecturas del reconocedor (pueden acertar un nombre propio): %s" % " / ".join(alts))
             started = time.time()
             try:
                 data, provider = self._think(ctx, "\n".join(lines))
@@ -546,7 +701,8 @@ class Brain:
             names = [a.get("herramienta") for a in out.get("acciones") or []]
             # When the panel speaks real data (PC stats, folder contents) the model's own text can only be a guess.
             lead = "" if any(failures) or SPOKEN_TOOLS.intersection(names) else out.get("respuesta", "").strip()
-            reply = " ".join([lead] + spoken).strip() or " ".join(done) or "Hecho."
+            # "Hecho." only when something ran: chat taken for an order got it with no action at all.
+            reply = " ".join([lead] + spoken).strip() or " ".join(done) or ("Hecho." if names else "")
             # Read aloud, a link is noise: keep the link text, drop the address.
             reply = re.sub(r"\s*\(?https?://\S+\)?", "", re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", reply)).strip()
             if self.forgot:
@@ -555,11 +711,14 @@ class Brain:
                 self.history += [("Usuario", text), ("Jarvis", reply)]
             self.history = self.history[-12:]
             self.last = time.time()
-            usage = data.get("usage") or {}
-            self.log("%s: %.1f s, %s tokens entrada, %s salida, acciones=%s" % (
-                provider, time.time() - started, usage.get("input_tokens"), usage.get("output_tokens"),
+            self.log("%s: %.1f s, %s, acciones=%s" % (
+                provider, time.time() - started, self.spend(data.get("usage") or {}, paid=provider == "claude"),
                 [a.get("herramienta") for a in out.get("acciones") or []]))
             result = {"reply": reply, "ok": True}
+            if not names and not reply:
+                result["nothing"] = True
+            if names and set(names) <= QUIET_TOOLS and not any(failures) and not pending and not asks_data(text):
+                result.update(reply="", quiet=True)
             if pending.get("token"):
                 result["confirm"] = pending["token"]
             if pending.get("cancel"):

@@ -1,0 +1,271 @@
+import json
+import os
+import sys
+import time
+import types
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import asistente  # noqa: E402
+import cerebro  # noqa: E402
+import jarvis  # noqa: E402
+import server  # noqa: E402
+import ventanas  # noqa: E402
+
+
+class NavRuleTest(unittest.TestCase):
+    def nav(self, text):
+        intent = asistente.quick(text, {})
+        return (intent["key"], intent.get("count", 1)) if intent and intent.get("do") == "nav" else None
+
+    def test_short_moves(self):
+        cases = {"Baja.": ("pagina_abajo", 1), "bajar": ("pagina_abajo", 1), "Subir.": ("pagina_arriba", 1), "más abajo": ("pagina_abajo", 1), "Sube": ("pagina_arriba", 1),
+                 "baja un poco": ("abajo", 1), "Sube un poco más.": ("arriba", 1), "abajo del todo": ("final", 1),
+                 "vuelve arriba del todo": ("principio", 1), "Vuelve atrás.": ("atras", 1), "atrás": ("atras", 1),
+                 "adelante": ("adelante", 1), "recarga la página": ("recargar", 1), "nueva pestaña": ("nueva_pestana", 1),
+                 "siguiente pestaña": ("pestana_siguiente", 1), "pestaña anterior": ("pestana_anterior", 1),
+                 "Oye, baja por favor": ("pagina_abajo", 1), "Venga, atrás un poco": ("atras", 1),
+                 "Porfa, página antes.": ("atras", 1), "Atrás, que no sé qué he hecho": ("atras", 1),
+                 "vuelve a la página anterior": ("atras", 1)}
+        for text, want in cases.items():
+            self.assertEqual(self.nav(text), want, text)
+
+    def test_repeated_word_moves_that_many_times(self):
+        self.assertEqual(self.nav("Baja, baja, baja."), ("pagina_abajo", 3))
+        self.assertEqual(self.nav("baja baja baja baja baja baja baja"), ("pagina_abajo", 5))
+        self.assertEqual(self.nav("sube un poco, sube un poco"), ("arriba", 2))
+        self.assertIsNone(self.nav("recarga, recarga"))  # reloading a gun, not the page
+        self.assertEqual(self.nav("Bajar un poco."), ("abajo", 1))  # how Parakeet often writes it
+
+    def test_longer_orders_are_not_moves(self):
+        for text in ("baja el volumen", "baja spotify", "sube a por la cena", "baja a comprar pan",
+                     "abre una nueva pestaña con youtube", "vuelve a poner la canción", "más"):
+            self.assertIsNone(self.nav(text), text)
+        self.assertEqual(asistente.quick("baja el volumen", {})["do"], "volume")
+
+    def test_baja_means_the_volume_unless_a_page_is_in_front(self):
+        # "Jarvis, baja" with a game or Spotify in front lowered the volume before; it still goes to the model.
+        away = {"reading": False}
+        for text in ("baja", "baja un poco", "sube", "súbele un poco"):
+            self.assertIsNone(asistente.quick(text, away), text)
+        for text in ("más abajo", "atrás", "nueva pestaña", "abajo del todo"):
+            self.assertEqual(asistente.quick(text, away)["do"], "nav", text)
+
+
+class NavExecuteTest(unittest.TestCase):
+    def setUp(self):
+        self.pressed = []
+        self.old = ventanas.press, server.GAME.on
+        ventanas.press = lambda *vks: self.pressed.append(vks)
+
+    def tearDown(self):
+        ventanas.press, server.GAME.on = self.old
+
+    def test_moves_press_keys_and_say_nothing(self):
+        result = server.execute({"do": "nav", "key": "pagina_abajo", "count": 3})
+        self.assertEqual(result["reply"], "")
+        self.assertTrue(result["quiet"])
+        self.assertEqual(self.pressed, [(0x22,)] * 3)
+
+    def test_never_types_into_a_game(self):
+        server.GAME.on = True
+        result = server.execute({"do": "nav", "key": "pagina_abajo"})
+        self.assertEqual(self.pressed, [])
+        self.assertFalse(result.get("quiet"))
+        self.assertTrue(result["reply"])
+
+
+class QuietBrainTest(unittest.TestCase):
+    def brain(self, acciones, run_intent=lambda intent: "Abriendo YouTube."):
+        brain = cerebro.Brain("m", run_intent, lambda intent: None, lambda: "", lambda line: None, ".")
+        brain._think = lambda ctx, prompt: ({"structured_output": {"respuesta": "Te abro YouTube.",
+                                                                   "acciones": acciones}}, "claude")
+        return brain.ask("abre youtube", {}, "situación")
+
+    def test_opening_a_web_is_done_quietly(self):
+        result = self.brain([{"herramienta": "abrir_web", "consulta": "youtube"}])
+        self.assertEqual(result["reply"], "")
+        self.assertTrue(result["quiet"])
+
+    def test_a_failure_is_still_spoken(self):
+        def boom(intent):
+            raise OSError("no")
+        result = self.brain([{"herramienta": "abrir_web", "consulta": "youtube"}], boom)
+        self.assertTrue(result["reply"])
+        self.assertFalse(result.get("quiet"))
+
+    def test_answers_are_still_spoken(self):
+        result = self.brain([{"herramienta": "abrir_web", "consulta": "youtube"},
+                             {"herramienta": "tiempo", "ciudad": None, "dia": "hoy"}])
+        self.assertFalse(result.get("quiet"))
+
+
+class NavWindowTest(unittest.TestCase):
+    """After a quiet move, short moves follow without the wake word; anything else said then is not an order."""
+
+    def setUp(self):
+        self.voice = server.Voice()
+        self.voice._log = lambda line: None
+        self.spoken, self.beeps, self.opened, self.asked = [], [], [], []
+        self.voice.say = lambda text: self.spoken.append(text) or {}
+        self.voice._beep = self.beeps.append
+        self.voice.listener = type("L", (), {"listen_now": lambda s, *a, **k: self.opened.append((a, k)),
+                                             "woke": False})()
+        self.voice.conv_until = time.time() + 30
+        self.old_ask = server.ask
+        server.ask = lambda text, **kw: self.asked.append(text) or self.result
+        self.result = {"reply": "", "ok": True, "quiet": True}
+
+    def tearDown(self):
+        server.ask = self.old_ask
+
+    def test_a_quiet_move_chimes_and_opens_the_window(self):
+        self.voice._command(["baja"])
+        self.assertEqual(self.spoken, [])
+        self.assertEqual(self.beeps, ["ok"])
+        self.assertEqual(len(self.opened), 1)
+        self.assertTrue(self.opened[0][1].get("followup") or self.opened[0][0][2])
+
+    def test_chat_in_the_window_is_ignored(self):
+        self.voice._command(["baja"])
+        self.voice._command(["madre mía chico qué partida"])
+        self.assertEqual(self.asked, ["baja"])
+
+    def test_moves_keep_coming_in_the_window(self):
+        self.voice._command(["baja"])
+        self.voice._command(["sube un poco"])
+        self.voice._command(["más"])
+        self.assertEqual(self.asked, ["baja", "sube un poco", "sube un poco"])
+        self.assertEqual(len(self.opened), 3)
+
+    def test_wake_word_in_the_window_is_a_normal_order(self):
+        self.voice._command(["baja"])
+        self.voice.listener.woke = True
+        self.voice._command(["abre la carpeta de descargas"])
+        self.assertEqual(self.asked, ["baja", "abre la carpeta de descargas"])
+
+    def test_vosk_reading_wins_when_parakeet_hears_english(self):
+        # Parakeet writes a lone "baja" as "Back up." or "Bye hurt."; Vosk only knows Spanish.
+        self.voice._command(["Back up.", "baja", "bata"])
+        self.assertEqual(self.asked, ["baja"])
+
+    def test_no_window_while_playing(self):
+        old = server.GAME.on
+        server.GAME.on = True
+        try:
+            self.voice._command(["abre youtube"])
+        finally:
+            server.GAME.on = old
+        self.assertEqual(self.opened, [])
+
+    def test_the_window_ends_a_move_without_waiting_for_the_long_pause(self):
+        self.voice._command(["baja"])
+        eager = self.opened[0][1].get("eager")
+        self.assertTrue(eager("baja un poco"))
+        self.assertFalse(eager("madre mía"))
+
+    def test_a_spoken_reply_opens_no_window(self):
+        self.result = {"reply": "Estás jugando; no toco el teclado.", "ok": False}
+        self.voice._command(["baja"])
+        self.assertEqual(self.opened, [])
+        self.assertEqual(self.beeps, [])
+        self.assertFalse(self.voice.nav_turn)
+
+
+class PartialRecognizer:
+    heard = ""
+
+    def __init__(self, model, rate, grammar=None):
+        pass
+
+    def SetWords(self, on):
+        pass
+
+    def SetMaxAlternatives(self, n):
+        pass
+
+    def AcceptWaveform(self, data):
+        if data == b"TALK":
+            PartialRecognizer.heard = "baja"
+        return False
+
+    def PartialResult(self):
+        return json.dumps({"partial": PartialRecognizer.heard})
+
+    def FinalResult(self):
+        return json.dumps({"text": PartialRecognizer.heard})
+
+
+class EagerEndTest(unittest.TestCase):
+    """Vosk takes ~1 s of silence to close a lone "baja"; in the move window a steady move ends the turn sooner."""
+
+    def run_loop(self, eager):
+        commands = []
+        listener = jarvis.Listener(os.devnull, lambda f: None, commands.append, lambda f: None)
+        PartialRecognizer.heard = ""
+        listener.listen_now(0, 8, followup=True, eager=eager)
+        chunks = [b"\0\0", b"TALK"] + [b"\0\0"] * 6
+        reads = iter(range(len(chunks)))
+        listener.enabled = lambda: next(reads, None) is not None
+        listener._loop(types.SimpleNamespace(KaldiRecognizer=PartialRecognizer), None,
+                       types.SimpleNamespace(read=lambda: chunks.pop(0) if chunks else b"\0\0"))
+        return commands
+
+    def test_a_steady_move_ends_the_turn(self):
+        self.assertEqual(self.run_loop(lambda text: text == "baja"), [["baja"]])
+
+    def test_without_eager_it_waits(self):
+        self.assertEqual(self.run_loop(None), [])
+
+    def test_parakeet_early_text_also_ends_it(self):
+        # Vosk's best guess for "Nueva pestaña" was "prueba pestaña"; Parakeet's early text, done 0.3 s into the
+        # silence, already reads as a move.
+        commands = []
+        listener = jarvis.Listener(os.devnull, lambda f: None, commands.append, lambda f: None,
+                                   transcribe=lambda pcm: "Nueva pestaña.")
+        PartialRecognizer.heard = "prueba pestaña"
+        listener.listen_now(0, 8, followup=True, eager=lambda t: bool(asistente.nav(asistente.clean(t))))
+        loud = b"\x00\x40" * (jarvis.CHUNK // 2)
+        chunks = [b"\0" * jarvis.CHUNK] + [loud] * 5 + [b"\0" * jarvis.CHUNK] * 8
+        reads = iter(range(len(chunks)))
+        listener.enabled = lambda: next(reads, None) is not None
+
+        def read():
+            time.sleep(0.02)
+            return chunks.pop(0) if chunks else b"\0" * jarvis.CHUNK
+        listener._loop(types.SimpleNamespace(KaldiRecognizer=PartialRecognizer), None, types.SimpleNamespace(read=read))
+        self.assertEqual(commands[0][0], "Nueva pestaña.")
+
+
+class EmptyFollowupTest(unittest.TestCase):
+    """22:33: the move window heard nothing and its silence replaced the recording of the order before it."""
+
+    def test_an_empty_follow_up_keeps_the_last_recording(self):
+        saved = []
+        listener = jarvis.Listener(os.devnull, lambda f: None, lambda t: None, lambda f: None)
+        listener._save_audio = lambda: saved.append(True)
+        listener.followup = True
+        listener._finish(type("R", (), {"FinalResult": lambda s: '{"text": ""}'})(), final=True)
+        self.assertEqual(saved, [])
+        listener.followup = False
+        listener._finish(type("R", (), {"FinalResult": lambda s: '{"text": ""}'})(), final=True)
+        self.assertEqual(saved, [True])
+
+
+class WokeFlagTest(unittest.TestCase):
+    def finish(self, heard):
+        got = []
+        listener = jarvis.Listener(os.devnull, lambda f: None, got.append, lambda f: None, transcribe=lambda pcm: heard)
+        listener.audio, listener.wake_audio = [b"ORDER"], b""
+        listener._finish(type("R", (), {"FinalResult": lambda s: '{"text": "x"}', "Result": lambda s: '{"text": "x"}'})(),
+                         final=False)
+        return listener.woke, got[0][0]
+
+    def test_follow_up_turn_records_whether_it_started_with_the_wake_word(self):
+        self.assertEqual(self.finish("Harvey, abre YouTube."), (True, "abre YouTube."))
+        self.assertEqual(self.finish("Baja un poco."), (False, "Baja un poco."))
+
+
+if __name__ == "__main__":
+    unittest.main()
