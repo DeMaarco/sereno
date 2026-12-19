@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sereno.windows import archivos  # noqa: E402
 from sereno.asistente import reglas  # noqa: E402
 from sereno.asistente import cerebro  # noqa: E402
+from sereno.asistente import herramientas  # noqa: E402
 from sereno.asistente import memoria  # noqa: E402
 
 
@@ -52,7 +53,7 @@ class MemoryTest(unittest.TestCase):
 
 class BrainToolsTest(unittest.TestCase):
     def test_schema_offers_memory_tools(self):
-        props = cerebro.build_schema({})["properties"]["acciones"]["items"]["properties"]
+        props = herramientas.build_schema({})["properties"]["acciones"]["items"]["properties"]
         self.assertIn("recordar", props["herramienta"]["enum"])
         self.assertIn("olvidar", props["herramienta"]["enum"])
         self.assertIn("tipo", props)
@@ -87,9 +88,9 @@ class BrainToolsTest(unittest.TestCase):
         self.assertEqual(saved, ["Su perro se llama Toby"])
 
     def test_goodnight_asks_then_shuts_down_in_15_s_and_offers_cancel(self):
-        self.assertEqual(cerebro.to_intent("buenas_noches", {"segundos": None}, {}),
+        self.assertEqual(herramientas.to_intent("buenas_noches", {"segundos": None}, {}),
                          {"do": "goodnight", "say": "", "shutdown": 15})
-        self.assertEqual(cerebro.to_intent("buenas_noches", {"segundos": 3600}, {})["shutdown"], 3600)
+        self.assertEqual(herramientas.to_intent("buenas_noches", {"segundos": 3600}, {})["shutdown"], 3600)
         rule = reglas.interpret("buenas noches jarvis", {})
         self.assertEqual((rule["do"], rule["shutdown"]), ("goodnight", 15))
         self.assertIn("confirm", rule)
@@ -134,15 +135,15 @@ class BrainToolsTest(unittest.TestCase):
             self.assertEqual(ran, [], order)
 
     def test_a_new_volume_wins_over_silenciar_false(self):
-        self.assertEqual(cerebro.to_intent("volumen_general", {"nivel": 35, "silenciar": False}, {}),
+        self.assertEqual(herramientas.to_intent("volumen_general", {"nivel": 35, "silenciar": False}, {}),
                          {"do": "volume", "level": 35})
-        self.assertEqual(cerebro.to_intent("volumen_general", {"cambio": -10, "silenciar": False}, {}),
+        self.assertEqual(herramientas.to_intent("volumen_general", {"cambio": -10, "silenciar": False}, {}),
                          {"do": "volume", "delta": -10})
-        self.assertEqual(cerebro.to_intent("volumen_general", {"silenciar": False}, {}), {"do": "mute", "on": False})
-        self.assertEqual(cerebro.to_intent("volumen_general", {"silenciar": True, "nivel": 20}, {}),
+        self.assertEqual(herramientas.to_intent("volumen_general", {"silenciar": False}, {}), {"do": "mute", "on": False})
+        self.assertEqual(herramientas.to_intent("volumen_general", {"silenciar": True, "nivel": 20}, {}),
                          {"do": "mute", "on": True})
         ctx = {"apps": [{"app": "spotify.exe", "name": "Spotify"}]}
-        self.assertEqual(cerebro.to_intent("volumen_app", {"app": "Spotify", "cambio": -15, "silenciar": False}, ctx),
+        self.assertEqual(herramientas.to_intent("volumen_app", {"app": "Spotify", "cambio": -15, "silenciar": False}, ctx),
                          {"do": "app", "app": "spotify.exe", "delta": -15})
 
 
@@ -151,35 +152,35 @@ class LocalSchemaTest(unittest.TestCase):
         ctx = {"devices": [{"id": "x", "label": "HyperX"}], "apps": [{"app": "discord.exe", "name": "Discord"}],
                "games": [{"appid": "1", "name": "Rocket League"}], "actions": [{"id": "lock", "label": "Bloquear"}]}
         variants = {v["properties"]["herramienta"]["enum"][0]: v
-                    for v in cerebro.build_schema_local(ctx)["properties"]["acciones"]["items"]["anyOf"]}
-        tools = cerebro.build_schema(ctx)["properties"]["acciones"]["items"]["properties"]["herramienta"]["enum"]
+                    for v in herramientas.build_schema_local(ctx)["properties"]["acciones"]["items"]["anyOf"]}
+        tools = herramientas.build_schema(ctx)["properties"]["acciones"]["items"]["properties"]["herramienta"]["enum"]
         self.assertEqual(set(variants), set(tools) | {"consultar_internet"})
         self.assertEqual(list(variants["recordatorio"]["properties"]), ["herramienta", "segundos", "hora", "texto"])
-        self.assertEqual(variants["ventana"]["properties"]["accion"]["anyOf"][0]["enum"], cerebro.WINDOW_ACTIONS)
+        self.assertEqual(variants["ventana"]["properties"]["accion"]["anyOf"][0]["enum"], herramientas.WINDOW_ACTIONS)
         self.assertEqual(variants["estado_pc"]["required"], ["herramienta"])
-        self.assertEqual(set(cerebro.TOOL_FIELDS) - set(tools), set())
+        self.assertEqual(set(herramientas.TOOL_FIELDS) - set(tools), set())
 
     def test_argument_less_actions_on_small_talk_are_dropped(self):
         noise = [{"herramienta": "salida_audio", "dispositivo": None},
                  {"herramienta": "volumen_general", "nivel": None, "cambio": None, "silenciar": None}]
-        self.assertEqual(cerebro.drop_empty(noise), [])
+        self.assertEqual(herramientas.drop_empty(noise), [])
         kept = [{"herramienta": "volumen_general", "nivel": None, "cambio": -10, "silenciar": None},
                 {"herramienta": "microfono", "silenciar": None}, {"herramienta": "buenas_noches", "segundos": None},
                 {"herramienta": "tiempo", "consulta": None, "que": None}, {"herramienta": "estado_pc"}]
-        self.assertEqual(cerebro.drop_empty(kept), kept)
+        self.assertEqual(herramientas.drop_empty(kept), kept)
 
     def test_local_model_writes_only_used_fields_and_gets_the_rest_as_null(self):
         import io
         import json
         from unittest import mock
-        schema = cerebro.build_schema_local({})
+        schema = herramientas.build_schema_local({})
         reply = {"choices": [{"message": {"content": json.dumps(
             {"acciones": [{"herramienta": "volumen_general", "cambio": -10}], "respuesta": "Bajo."})}}]}
         brain = cerebro.Brain("m", lambda i: "", lambda i: None, lambda: "", lambda *_: None, ".", local_model="q")
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(reply).encode())):
             action = brain._call_local("s", schema, "p")["structured_output"]["acciones"][0]
         self.assertEqual((action["cambio"], action["nivel"], action["silenciar"]), (-10, None, None))
-        self.assertEqual(cerebro.to_intent(action["herramienta"], action, {}), {"do": "volume", "delta": -10})
+        self.assertEqual(herramientas.to_intent(action["herramienta"], action, {}), {"do": "volume", "delta": -10})
 
 
 class RoutingTest(unittest.TestCase):
@@ -222,24 +223,25 @@ class RoutingTest(unittest.TestCase):
         result = {"type": "result", "structured_output": {"acciones": [], "respuesta": "56"}}
         proc = mock.Mock()
         proc.poll.return_value = None
-        proc.communicate.return_value = ('{"type":"system"}\n' + json.dumps(result) + "\n", "")
+        proc.stdout = iter(['{"type":"system"}\n', json.dumps(result) + "\n"])
+        proc.stderr = iter([])
         with mock.patch("subprocess.Popen", return_value=proc) as popen:
             self.assertTrue(b.warm(lambda: {}))
             for _ in range(50):
                 if b.pre:
                     break
                 time.sleep(0.02)
-            data = b._call(cerebro.build_system({}), cerebro.build_schema({}), "siete por ocho")
+            data = b._call(herramientas.build_system({}), herramientas.build_schema({}), "siete por ocho")
         self.assertEqual(popen.call_count, 1)
         self.assertEqual(data["structured_output"]["respuesta"], "56")
-        self.assertIn('"content": "siete por ocho"', proc.communicate.call_args[0][0])
+        self.assertIn('"content": "siete por ocho"', proc.stdin.write.call_args[0][0])
         self.assertIsNone(b.pre)
 
     def test_unused_prestart_is_killed_and_never_reused(self):
         from unittest import mock
         b = cerebro.Brain("m", lambda i: "", lambda i: None, lambda: "", lambda *_: None, ".")
         old = mock.Mock()
-        b.pre = ((cerebro.build_system({}), json.dumps(cerebro.build_schema({}))), old, time.time())
+        b.pre = ((herramientas.build_system({}), json.dumps(herramientas.build_schema({}))), old, time.time())
         b._expire(old)
         old.kill.assert_called_once()
         self.assertIsNone(b.pre)

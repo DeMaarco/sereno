@@ -3,27 +3,27 @@ of the project, next to Iniciar panel.bat, as before the code moved into the pac
 import os
 
 
-PAQUETE = os.path.dirname(os.path.abspath(__file__))
-RAIZ = os.path.dirname(PAQUETE)
-MODELOS = os.path.join(RAIZ, "models")
-WEB = os.path.join(PAQUETE, "panel", "web")
-MEDIA_PS1 = os.path.join(PAQUETE, "windows", "media.ps1")
+PACKAGE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(PACKAGE)
+MODELS = os.path.join(ROOT, "models")
+WEB = os.path.join(PACKAGE, "panel", "web")
+MEDIA_PS1 = os.path.join(PACKAGE, "windows", "media.ps1")
 
 # data/ and panel-config.json are the user's: git-ignored, at the root. SERENO_DATA / SERENO_CONFIG point them
-# elsewhere (the tests use a temporary folder so they never touch the real ones).
-DATOS = os.environ.get("SERENO_DATA") or os.path.join(RAIZ, "data")
-CONFIG = os.environ.get("SERENO_CONFIG") or os.path.join(RAIZ, "panel-config.json")
+# elsewhere; the tests use a temporary folder through use(), so they never touch the real ones.
+DATA = os.environ.get("SERENO_DATA") or os.path.join(ROOT, "data")
+CONFIG = os.environ.get("SERENO_CONFIG") or os.path.join(ROOT, "panel-config.json")
 
 
-def datos(*partes):
+def data(*parts):
     """A path inside data/."""
-    return os.path.join(DATOS, *partes)
+    return os.path.join(DATA, *parts)
 
 
-def usar(datos_dir=None, config=None):
-    """Points data/ and the config file somewhere else (tests); call before arrancar()."""
-    global DATOS, CONFIG
-    if datos_dir:
-        DATOS = datos_dir
+def use(data_dir=None, config=None):
+    """Points data/ and the config file somewhere else (the tests); called by app.setup()."""
+    global DATA, CONFIG
+    if data_dir:
+        DATA = data_dir
     if config:
         CONFIG = config

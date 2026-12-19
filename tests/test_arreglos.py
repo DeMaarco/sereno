@@ -16,10 +16,12 @@ from sereno.asistente import memoria  # noqa: E402
 from sereno.servicios import recordatorios  # noqa: E402
 from sereno.asistente import reglas  # noqa: E402
 from sereno.servicios import calendario  # noqa: E402
-from sereno.asistente import cerebro  # noqa: E402
+from sereno.asistente import herramientas  # noqa: E402
+from sereno.asistente import frases  # noqa: E402
 from sereno.servicios import correo  # noqa: E402
+from sereno.servicios.correo import imap  # noqa: E402
 from sereno.windows import pantalla  # noqa: E402
-import aislado  # noqa: E402,F401  (before server: keeps the tests out of the real data/)
+import aislado  # noqa: E402,F401  (sets up Sereno with a temporary data folder)
 from sereno import config  # noqa: E402
 from sereno.acciones import confirmar  # noqa: E402
 from sereno.panel import servidor  # noqa: E402
@@ -62,10 +64,10 @@ class ClockTest(unittest.TestCase):
 
     def test_model_time_keeps_the_period_and_day_of_the_order(self):
         args = {"herramienta": "recordatorio", "texto": "llamar al banco", "hora": "09:00"}
-        morning = cerebro.to_intent("recordatorio", args, {"order": "recuérdame a las 9 de la mañana llamar"}, EVENING)
+        morning = herramientas.to_intent("recordatorio", args, {"order": "recuérdame a las 9 de la mañana llamar"}, EVENING)
         self.assertEqual(EVENING + datetime.timedelta(seconds=morning["seconds"]), datetime.datetime(2026, 12, 8, 9, 0))
         ten = datetime.datetime(2026, 12, 7, 10, 0)
-        midnight = cerebro.to_intent("recordatorio", dict(args, hora="00:00"), {"order": "a las 12 de la noche"}, ten)
+        midnight = herramientas.to_intent("recordatorio", dict(args, hora="00:00"), {"order": "a las 12 de la noche"}, ten)
         self.assertEqual(ten + datetime.timedelta(seconds=midnight["seconds"]), datetime.datetime(2026, 12, 8, 0, 0))
 
 
@@ -81,13 +83,13 @@ class OrdersTest(unittest.TestCase):
         off = [{"herramienta": "apagar_en", "segundos": 3600}]
         for order in ("si no vuelvo en una hora apaga el ordenador", "no te olvides de apagar el pc en una hora"):
             with self.subTest(order):
-                self.assertEqual(cerebro.fix_order(off, order), off)
+                self.assertEqual(herramientas.fix_order(off, order), off)
 
     def test_yes_then_take_back(self):
         for text in ("vale, cancela", "claro que no", "ok, déjalo", "sí… no, no", "vale, espera"):
             with self.subTest(text):
-                self.assertFalse(cerebro.is_yes(text))
-        self.assertTrue(cerebro.is_yes("sí, no te preocupes"))
+                self.assertFalse(frases.is_yes(text))
+        self.assertTrue(frases.is_yes("sí, no te preocupes"))
 
 
 class SafetyTest(unittest.TestCase):
@@ -131,7 +133,7 @@ class SafetyTest(unittest.TestCase):
 
 class BrokenFeaturesTest(unittest.TestCase):
     def test_bad_subject_does_not_raise(self):
-        self.assertIsInstance(correo._decode("=?UTF-8?B?Q?="), str)
+        self.assertIsInstance(imap._decode("=?UTF-8?B?Q?="), str)
 
     def test_mail_dates_windows_cannot_convert(self):
         self.assertEqual(correo.when({"date": "1969-07-20T20:17:00+00:00"}), datetime.datetime.min)
@@ -244,8 +246,8 @@ class MoreOrdersTest(unittest.TestCase):
         self.assertEqual(reglas.interpret("sube el volumen al 50", {})["level"], 50)
 
     def test_remember_request_phrased_as_a_question(self):
-        self.assertFalse(cerebro.is_question("¿Puedes recordar que soy alérgico a las nueces?"))
-        self.assertTrue(cerebro.is_question("¿recuerdas que juego los martes?"))
+        self.assertFalse(frases.is_question("¿Puedes recordar que soy alérgico a las nueces?"))
+        self.assertTrue(frases.is_question("¿recuerdas que juego los martes?"))
 
     def test_forget_needs_more_than_one_shared_word(self):
         with tempfile.TemporaryDirectory() as tmp:

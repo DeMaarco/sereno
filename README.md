@@ -130,7 +130,12 @@ Si prefieres hacerlo paso a paso:
    | `allowed_ips` | Las IP de la tablet o el móvil que pueden entrar. Si está vacía, nadie de fuera entra |
    | `local_model` | Otro modelo de LM Studio, si no quieres `nemotron-3.5-bolt-e4b-artemis` |
    | `wake_word` | La palabra para llamarlo (por defecto `jarvis`) |
-| `cortar_hablando` | Si hablarle mientras responde lo corta. Por defecto no (decir «Jarvis» siempre lo corta); `"auto"` solo con cascos, `true` siempre |
+   | `cortar_hablando` | Si hablarle mientras responde lo corta. Por defecto no (decir «Jarvis» siempre lo corta); `"auto"` solo con cascos, `true` siempre |
+   | `claude_prearranque` | Al oír «Jarvis», prepara Claude aunque conteste antes el modelo local, por si la orden necesita internet. Por defecto `true` |
+   | `memoria_por_significado` | Buscar lo que le pediste recordar también por significado (necesita el modelo de *embeddings*). Por defecto `true` |
+   | `embedding_model` | El modelo de *embeddings* de LM Studio. Por defecto `text-embedding-nomic-embed-text-v1.5` |
+   | `calendario_destino` | Dónde apunta los eventos: `"google"` o `"icloud"`. Sin ella, en Google si está enlazado y si no en iCloud |
+   | `google_calendario` | En qué calendario de Google apunta. Por defecto `primary`, el principal |
 
 5. **Arranca** con `Iniciar panel.bat` (o `python server.py`) y abre `http://localhost:8800`.
 
@@ -143,9 +148,16 @@ Si prefieres hacerlo paso a paso:
   `http://127.0.0.1:8800/spotify/callback`. Después abre `http://localhost:8800/spotify` y pega el Client ID.
 - **Calendario:** en la carpeta `agenda_dir` de la config, crea un `config.txt` con una URL de calendario ICS por
   línea. Por ejemplo, la «dirección secreta en formato iCal» de Google Calendar.
-- **Apuntar eventos (iCloud):** crea una [contraseña específica de app](https://account.apple.com) y guárdala en
+- **Apuntar eventos en Google Calendar:** en [Google Cloud](https://console.cloud.google.com) crea un proyecto, activa
+  la API de Google Calendar y crea un cliente OAuth de tipo «App de escritorio» (en «Público», añádete como usuario de
+  prueba). Después abre `http://localhost:8800/google` en el navegador del PC, pega su ID y su secreto y acepta. Solo
+  pide permiso para crear eventos, y siempre pregunta antes de apuntar.
+- **Apuntar eventos en iCloud:** crea una [contraseña específica de app](https://account.apple.com) y guárdala en
   `data/icloud.json`: `{"usuario": "tu@icloud.com", "clave_app": "xxxx-xxxx-xxxx-xxxx"}`. Añade `"calendario": "Casa"`
-  si no quieres el primero. Siempre pregunta antes de apuntar. Con Google Calendar, de momento solo lee.
+  si no quieres el primero. Siempre pregunta antes de apuntar.
+- **Memoria por significado:** descarga un modelo de *embeddings* en LM Studio (`lms get nomic-ai/nomic-embed-text-v1.5`).
+  Con él, «¿qué hago el martes?» encuentra «juega los martes» aunque no compartan palabras. Sin él, busca por
+  palabras, como siempre. No lo usa mientras juegas.
 - **Discord:** en Discord, Ajustes → Atajos de teclado, asigna Ctrl+Shift+M a «Activar/desactivar silencio» y
   Ctrl+Shift+D a «Activar/desactivar ensordecer». Si usas otros, cámbialos en los botones `discordmute` y
   `discorddeafen` de `panel-config.json`.
@@ -192,8 +204,9 @@ Cada orden sigue este camino:
 3. **Decidir.** El cerebro manda la frase a qwen con la lista de herramientas, y qwen devuelve en JSON qué hacer y con
    qué datos. Si qwen no está disponible, decide con reglas; si hace falta internet, se lo pregunta a Claude.
 4. **Hacer y responder.** El panel ejecuta la acción y Kokoro dice la respuesta frase a frase: la primera suena mientras
-   prepara el resto. Las órdenes claras, como «sube el volumen» o «qué hora es», se saltan el modelo. Lo que preguntes
-   desde la tablet sigue el mismo camino.
+   prepara el resto. Si la respuesta no lleva acciones (una pregunta, algo de internet), empieza a hablar mientras el
+   modelo aún la está escribiendo. Las órdenes claras, como «sube el volumen» o «qué hora es», se saltan el modelo.
+   Lo que preguntes desde la tablet sigue el mismo camino.
 
 El código está en el paquete `sereno/`, ordenado por lo que hace. En la raíz quedan solo los lanzadores
 (`server.py`, `mcp_sereno.py` y los `.bat`) y lo tuyo: `panel-config.json`, `data/` y `models/`.
@@ -208,12 +221,15 @@ sereno/
 ├── asistente/          Entender la orden
 │   ├── ordenes.py      De la orden a la respuesta: reglas, después el cerebro y, si falla, las reglas otra vez
 │   ├── reglas.py       Órdenes que se entienden sin modelo: horas, volumen, apagado, navegación...
-│   ├── cerebro.py      Instrucciones y esquema de herramientas: modelo local primero y Claude de respaldo
+│   ├── cerebro.py      El cerebro: modelo local primero y Claude de respaldo, historial y herramientas en marcha
+│   ├── herramientas.py Instrucciones, esquema de herramientas y paso de cada herramienta a una orden
+│   ├── llm.py          LM Studio y dónde está el programa de Claude
+│   ├── frases.py       Qué significa un «sí», un «no» o una pregunta
 │   ├── memoria.py      Lo que le pides que recuerde, en SQLite
 │   ├── nombres.py      Nombres de tus programas, juegos y webs aprendidos con voces sintéticas
 │   └── laboratorio.py  Pruebas que se hace solo mientras no estás
-├── acciones/           Lo que sabe hacer: una función por tipo de orden, registrada con @accion
-│   ├── __init__.py     El registro, ejecutar() y qué órdenes piden confirmación
+├── acciones/           Lo que sabe hacer: una función por tipo de orden, registrada con @action
+│   ├── __init__.py     El registro, run() y qué órdenes piden confirmación
 │   ├── confirmar.py    La orden que espera tu «sí», con un token que caduca
 │   ├── sonido.py, multimedia.py, sistema.py, web.py, info.py, en_pantalla.py
 │   ├── botones.py      Los botones del panel
@@ -224,17 +240,21 @@ sereno/
 │   ├── transcripcion.py Parakeet/Whisper, detector de voz y transcripción adelantada
 │   ├── habla.py        La voz con Kokoro, frase a frase
 │   └── puente.py       Une micrófono, cerebro y voces (la del PC y la del móvil)
-├── windows/            El PC: audio, teclado, procesos, ventanas, pantalla (UI Automation), archivos,
+├── windows/            El PC: audio, teclado, procesos, ventanas, pantalla (el agente, uia.py y objetivo.py), archivos,
 │                       notificaciones, lo que suena (media.ps1) y el estado (CPU, GPU, temperaturas)
-├── servicios/          Fuera del PC: correo (Gmail), agenda (ICS), calendario (iCloud), música (Spotify y YouTube),
-│                       el tiempo (Open-Meteo), recordatorios, partidas, juegos (Steam y Epic) y uso de los botones
+├── servicios/          Fuera del PC: correo/ (Gmail: imap, clasificación, análisis, empresas, candidaturas,
+│                       textos), agenda (ICS), calendario (iCloud), música (Spotify y YouTube), el tiempo
+│                       (Open-Meteo), recordatorios, partidas, juegos (Steam y Epic) y uso de los botones
 └── panel/
     ├── servidor.py     Servidor web: la página, su API con PIN y cookie, y enlazar Spotify
     └── web/            La página del panel y la de la tablet
 ```
 
-Para añadir algo que Sereno sepa hacer, se escribe una función en `acciones/` con `@accion("nombre")`; si no se puede
-deshacer, se registra con `confirmar=True` y pedirá tu «sí» antes de ejecutarse.
+Criterio de nombres: carpetas y módulos en español; funciones, clases y variables en inglés; lo que oye o lee el
+usuario, en español.
+
+Para añadir algo que Sereno sepa hacer, se escribe una función en `acciones/` con `@action("nombre")`; si no se puede
+deshacer, se registra con `confirm=True` y pedirá tu «sí» antes de ejecutarse.
 
 ## Problemas frecuentes
 

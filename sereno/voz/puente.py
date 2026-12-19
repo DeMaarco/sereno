@@ -1,6 +1,7 @@
 """Bridges the PC-side wake word listener, the brain and the voices (the PC's and the phone's)."""
 import collections
 import os
+import queue
 import re
 import threading
 import time
@@ -58,7 +59,7 @@ def chime_file(kind):
     """Renders (once) a soft two-note chime: sine tones with a fast attack and exponential decay, quiet."""
     import wave
     import numpy as np
-    path = os.path.join(rutas.DATOS, "chime-%s-v1.wav" % kind)
+    path = os.path.join(rutas.DATA, "chime-%s-v1.wav" % kind)
     if os.path.exists(path):
         return path
     rate, length = 44100, 0.45
@@ -76,6 +77,63 @@ def chime_file(kind):
         w.setframerate(rate)
         w.writeframes((out * 32767).astype("<i2").tobytes())
     return path
+
+
+def remainder(reply, spoken):
+    """What is left of the reply after the part already spoken while it was written ("" if they do not match)."""
+    reply, spoken = " ".join(reply.split()), " ".join(spoken.split())
+    return reply[len(spoken):].strip() if reply.startswith(spoken) else ""
+
+
+class SpokenStream:
+    """Says a reply on the PC's voice sentence by sentence as the brain writes it (asistente/flujo.py), so the first
+    sentence of a long answer is heard while the model is still writing the rest. Same pacing and the same cut as
+    Voice.say: each piece waits for the one playing, and the wake word or a new reply stops what is left."""
+
+    def __init__(self, voice):
+        self.voice, self.queue = voice, queue.Queue()
+        with voice.lock:
+            voice.reply_turn += 1
+            self.turn, self.hush = voice.reply_turn, voice.hush
+        self.free_at, self.pending, self.started = time.time(), 0, False
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def feed(self, sentence):
+        self.pending += len(sentence)
+        self.queue.put(sentence)
+
+    def close(self):
+        """No more sentences; returns about how long the reply still takes to say (Kokoro reads ~16 characters/s)."""
+        self.queue.put(None)
+        return round(max(0.0, self.free_at - time.time()) + self.pending / 16.0, 1)
+
+    def _run(self):
+        from sereno.voz import habla
+        while True:
+            sentence = self.queue.get()
+            if sentence is None:
+                return
+            for part in habla.sentences(sentence):
+                made = self.voice._speak(part)
+                self.pending = max(0, self.pending - len(part) - 1)
+                if not made:
+                    continue
+                if not self.started:
+                    self.voice.headset = self.voice._headset()
+                    self.started = True
+                time.sleep(max(0.0, self.free_at - time.time()))
+                with self.voice.lock:
+                    if (self.voice.reply_turn, self.voice.hush) != (self.turn, self.hush):
+                        return
+                try:
+                    self.voice._play(made[0])
+                except (OSError, RuntimeError) as exc:
+                    self.voice._log("voz en el PC: %s" % exc)
+                    return
+                self.free_at = time.time() + made[1]
+                with self.voice.lock:
+                    # So talking over Jarvis can cut him while the reply is still being written.
+                    self.voice.speak_until = max(self.voice.speak_until, self.free_at + 1.5)
 
 
 # Outputs the microphone can't hear: on them, talking over Jarvis can cut him off.
@@ -124,22 +182,22 @@ class Voice:
         from sereno.voz import escucha
         from sereno.voz import transcripcion
         from sereno.voz import habla
-        self.stt = transcripcion.Parakeet(os.path.join(rutas.RAIZ, "models", "parakeet"))
-        self.names = nombres.Names(os.path.join(rutas.DATOS, "nombres.json"))
+        self.stt = transcripcion.Parakeet(os.path.join(rutas.ROOT, "models", "parakeet"))
+        self.names = nombres.Names(os.path.join(rutas.DATA, "nombres.json"))
         self.listener = escucha.Listener(
-            os.path.join(rutas.RAIZ, "models", "vosk-model-small-es-0.42"), self._wake, self._command, self._idle,
+            os.path.join(rutas.ROOT, "models", "vosk-model-small-es-0.42"), self._wake, self._command, self._idle,
             wake_word=app.CONFIG.get("wake_word", "jarvis"),
             # The microphone also opens for a conversation started from the phone when the wake word is off.
             # Private mode wins over everything: the microphone device is closed, not just ignored.
             enabled=lambda: not app.CONFIG.get("private") and (app.CONFIG.get("voice", True) or self.conversing()),
             wake_enabled=lambda: app.CONFIG.get("voice", True),
             mic=lambda: app.CONFIG.get("mic"),
-            debug_wav=os.path.join(rutas.DATOS, "ultima-orden.wav"),
+            debug_wav=os.path.join(rutas.DATA, "ultima-orden.wav"),
             transcribe=self._transcribe, before_wake=reglas.BEFORE_WAKE,
             on_reject=lambda text: self._log("falsa activación, no era para mí: %s" % text),
             vad=self._vad(transcripcion), speaking=self._can_be_cut, on_barge=self._barge,
-            decoys_file=os.path.join(rutas.DATOS, "senuelos.json"))
-        self.speaker = habla.Speaker(os.path.join(rutas.RAIZ, "models", "kokoro"), app.CONFIG.get("tts_voice", "em_alex"))
+            decoys_file=os.path.join(rutas.DATA, "senuelos.json"))
+        self.speaker = habla.Speaker(os.path.join(rutas.ROOT, "models", "kokoro"), app.CONFIG.get("tts_voice", "em_alex"))
         threading.Thread(target=self._learn_names, daemon=True).start()
         threading.Thread(target=self._lab_loop, daemon=True).start()
 
@@ -180,9 +238,9 @@ class Voice:
                 if lab is None:
                     brain = cerebro.Brain(app.CONFIG.get("claude_model", "claude-haiku-5-5"), None, lambda intent: None,
                                           lambda: "", lambda line: self._log(line.replace("claude:", "lab claude:")),
-                                          os.path.join(rutas.DATOS, "claude-cwd"),
+                                          os.path.join(rutas.DATA, "claude-cwd"),
                                           local_model=app.CONFIG.get("local_model", config.LOCAL_MODEL))
-                    lab = laboratorio.Lab(os.path.join(rutas.DATOS, "lab"), brain, self._synth, self.stt.text,
+                    lab = laboratorio.Lab(os.path.join(rutas.DATA, "lab"), brain, self._synth, self.stt.text,
                                           self.names.correct, reglas.quick, self.names, self._log,
                                           budget=app.CONFIG.get("lab_tokens_dia", 100000), try_volume=lab_volume,
                                           per_day=app.CONFIG.get("lab_frases_dia", 60))
@@ -223,7 +281,7 @@ class Voice:
                 return self.names.correct(self.stt(pcm))
             if self.stt.status.startswith("no disponible") and not self.whisper:
                 from sereno.voz import transcripcion
-                self.whisper = transcripcion.Whisper(os.path.join(rutas.RAIZ, "models", "whisper"))
+                self.whisper = transcripcion.Whisper(os.path.join(rutas.ROOT, "models", "whisper"))
             return self.names.correct(self.whisper(pcm, self._prompt())) if self.whisper else ""
         finally:
             self.stt_secs = time.time() - started
@@ -313,7 +371,7 @@ class Voice:
         # PlaySound can't play from memory asynchronously, and the file still playing can't be rewritten: alternate.
         with self.lock:
             self.pc_turn ^= 1
-            path = os.path.join(rutas.DATOS, "voz-pc-%d.wav" % self.pc_turn)
+            path = os.path.join(rutas.DATA, "voz-pc-%d.wav" % self.pc_turn)
         with open(path, "wb") as f:
             f.write(wav)
         winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
@@ -388,7 +446,7 @@ class Voice:
         self._beep("miss")
 
     def _log(self, line):
-        path = os.path.join(rutas.DATOS, "voz.log")
+        path = os.path.join(rutas.DATA, "voz.log")
         try:
             if os.path.exists(path) and os.path.getsize(path) > 200000:
                 os.replace(path, path + ".1")
@@ -421,14 +479,25 @@ class Voice:
         with self.lock:
             self.listening, self.thinking = False, True
         started = time.time()
+        # With the PC's voice, a reply with no actions is spoken while the brain is still writing it.
+        live = SpokenStream(self) if app.CONFIG.get("pc_voice", True) and getattr(self.speaker, "tts", None) else None
         try:
-            result = ordenes.ask(text, alts=texts[1:])
+            result = ordenes.ask(text, alts=texts[1:], on_sentence=live.feed if live else None)
         except Exception as exc:
             result = {"reply": "No he podido hacerlo: %s" % exc}
         reply = result.get("reply", "")
         self._log("oído=%s | elegido=%s | respuesta=%s" % (" / ".join(texts), text, reply))
         thought = time.time()
-        voice = self.say(reply) if reply else {}
+        if live and result.get("spoken"):
+            rest = remainder(reply, result["spoken"])
+            if rest:
+                live.feed(rest)
+            voice = {"dur": live.close(), "pc": True}
+            self._log("voz: empezó a hablar mientras el cerebro escribía")
+        else:
+            if live:
+                live.close()
+            voice = self.say(reply) if reply else {}
         self._log("tiempos: transcripción %.1f s, cerebro y acción %.1f s, voz %.1f s" % (
             self.stt_secs, thought - started, time.time() - thought))
         # The phone polls every second and then fetches the audio; without the PC voice it reads ~14 characters/s.

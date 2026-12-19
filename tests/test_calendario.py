@@ -10,7 +10,7 @@ import urllib.error
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sereno.servicios import calendario  # noqa: E402
-from sereno.asistente import cerebro  # noqa: E402
+from sereno.asistente import herramientas  # noqa: E402
 
 TODAY = datetime.date(2026, 12, 17)  # Thursday
 
@@ -158,7 +158,7 @@ class CalendarTest(unittest.TestCase):
 
 class BrainEventTest(unittest.TestCase):
     def intent(self, args, order="", now=datetime.datetime(2026, 12, 17, 10, 0)):
-        return cerebro.to_intent("crear_evento", dict({"texto": None, "fecha": None, "hora": None}, **args),
+        return herramientas.to_intent("crear_evento", dict({"texto": None, "fecha": None, "hora": None}, **args),
                                  {"order": order}, now=now)
 
     def test_always_asks_before_writing(self):

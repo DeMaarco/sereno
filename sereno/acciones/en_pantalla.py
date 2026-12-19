@@ -5,9 +5,9 @@ import threading
 import time
 
 from sereno import app
-from sereno.acciones import accion, confirmar
+from sereno.acciones import action, confirmar
 from sereno.asistente import reglas
-from sereno.windows import archivos, pantalla, teclado, ventanas
+from sereno.windows import archivos, objetivo, pantalla, teclado, uia, ventanas
 
 
 SCREEN = {"stop": None}  # threading.Event of the on-screen task running now
@@ -33,9 +33,9 @@ def screen_task(intent):
     """Runs the on-screen agent; when it stops before a step it cannot undo, parks the rest for the user's yes.
     Returns (spoken reply, confirmation token or None)."""
     hwnd, name = intent.get("hwnd"), intent.get("name")
-    if not hwnd or not pantalla.user32.IsWindow(hwnd):
-        name = name or pantalla.app_in_goal(intent["goal"])
-        hwnd = pantalla.find_window(name)
+    if not hwnd or not uia.user32.IsWindow(hwnd):
+        name = name or objetivo.app_in_goal(intent["goal"])
+        hwnd = objetivo.find_window(name)
         if not hwnd and name:
             # Closed with the X, WhatsApp keeps running in the tray with no window; opening the app brings it back.
             try:
@@ -47,7 +47,7 @@ def screen_task(intent):
             if hwnd:
                 break
             time.sleep(0.5)
-            hwnd = pantalla.find_window(name)
+            hwnd = objetivo.find_window(name)
     if not hwnd:
         return ("No veo ninguna ventana de %s abierta." % name if name
                 else "Dime en qué programa lo hago."), None
@@ -60,7 +60,7 @@ def screen_task(intent):
         try:
             # While gaming the window stays behind the game: a key press that needs it in front asks first.
             box["out"] = pantalla.run(intent["goal"], app.BRAIN.decide,
-                                      pantalla.UIABackend(hwnd, teclado.type_text, background=app.GAME.on),
+                                      uia.UIABackend(hwnd, teclado.type_text, background=app.GAME.on),
                                       history=intent.get("history"), approved=intent.get("approved"), stop=stop.is_set,
                                       site=intent.get("site"), login_ok=intent.get("login_ok", False))
         except Exception as exc:
@@ -85,7 +85,7 @@ def screen_task(intent):
     return "Sigo con ello y te aviso cuando acabe. Si quieres que pare, dime «para».", None
 
 
-@accion("screen")
-def en_la_pantalla(intent):
+@action("screen")
+def screen(intent):
     say, token = screen_task(intent)
     return {"say": say, "confirm": token} if token else say

@@ -51,7 +51,7 @@ def now_playing():
 
 def cover_path():
     """Where media.ps1 leaves the cover of what is playing."""
-    return rutas.datos("cover.img")
+    return rutas.data("cover.img")
 
 
 class MediaWatcher:

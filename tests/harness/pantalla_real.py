@@ -12,6 +12,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from sereno.asistente import cerebro  # noqa: E402
 from sereno.windows import pantalla  # noqa: E402
+from sereno.windows import uia  # noqa: E402
+from sereno.windows import objetivo  # noqa: E402
 from sereno.windows.teclado import type_text  # noqa: E402
 
 model, app, goals = sys.argv[1], sys.argv[2], sys.argv[3:]
@@ -29,7 +31,7 @@ def decide(system, schema, prompt):
     return plan
 
 
-backend = pantalla.UIABackend(pantalla.find_window(app), type_text)
+backend = uia.UIABackend(objetivo.find_window(app), type_text)
 read = backend.read
 
 

@@ -19,8 +19,9 @@ NS = {"d": "DAV:", "c": "urn:ietf:params:xml:ns:caldav"}
 WEEKDAYS = ["lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo"]
 MONTHS = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
           "noviembre", "diciembre"]
-SETUP = ("No tengo acceso a tu calendario de iCloud. Crea una contraseña específica de app en appleid.apple.com "
-         "y guárdala en data/icloud.json con usuario y clave_app.")
+SETUP = ("No tengo acceso a ningún calendario. Enlaza Google Calendar desde el navegador del PC en "
+         "localhost:8800/google, o crea una contraseña específica de app de iCloud en appleid.apple.com y guárdala en "
+         "data/icloud.json con usuario y clave_app.")
 
 
 class CalendarError(Exception):

@@ -7,11 +7,11 @@ from sereno import rutas
 
 
 USAGE_LOCK = threading.RLock()
-USAGE = {}  # {"button id" or "game:appid" or "seen:epic:...": count or timestamp}, filled by cargar()
+USAGE = {}  # {"button id" or "game:appid" or "seen:epic:...": count or timestamp}, filled by load()
 
 
 def usage_path():
-    return rutas.datos("usage.json")
+    return rutas.data("usage.json")
 
 
 def load_usage():
@@ -22,7 +22,7 @@ def load_usage():
         return {}
 
 
-def cargar():
+def load():
     """Reads usage.json into USAGE (in place: other modules hold a reference to it)."""
     with USAGE_LOCK:
         USAGE.clear()

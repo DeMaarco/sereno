@@ -3,12 +3,12 @@ import datetime
 import os
 
 from sereno import app, rutas
-from sereno.asistente import cerebro
+from sereno.asistente import llm
 from sereno.servicios import correo
 
 
 def mail_credentials():
-    return correo.load_credentials(os.path.join(rutas.DATOS, "correo.json"))
+    return correo.load_credentials(os.path.join(rutas.DATA, "correo.json"))
 
 
 def mail_llm():
@@ -17,7 +17,7 @@ def mail_llm():
         return None
 
     def ask(system, schema, prompt):
-        return cerebro.llm_json(app.BRAIN.llm, app.BRAIN.local_model,
+        return llm.llm_json(app.BRAIN.llm, app.BRAIN.local_model,
                                 [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
                                 schema, 0, 250, 20)[0]
     return ask

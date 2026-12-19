@@ -8,6 +8,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sereno.asistente import reglas  # noqa: E402
 from sereno.asistente import cerebro  # noqa: E402
+from sereno.asistente import herramientas  # noqa: E402
+from sereno.asistente import frases  # noqa: E402
 from sereno.windows import ventanas  # noqa: E402
 
 EVENING = datetime.datetime(2026, 12, 7, 18, 0)
@@ -39,34 +41,34 @@ class ClockTest(unittest.TestCase):
         self.assertEqual(intent["text"], "el gimnasio")
 
     def test_brain_alarm_by_clock(self):
-        intent = cerebro.to_intent("recordatorio", {"hora": "07:30", "segundos": None, "texto": "Alarma"}, {})
+        intent = herramientas.to_intent("recordatorio", {"hora": "07:30", "segundos": None, "texto": "Alarma"}, {})
         self.assertGreater(intent["seconds"], 0)
         self.assertLessEqual(intent["seconds"], 86400)
         with self.assertRaises(ValueError):
-            cerebro.to_intent("recordatorio", {"hora": None, "segundos": None, "texto": "x"}, {})
+            herramientas.to_intent("recordatorio", {"hora": None, "segundos": None, "texto": "x"}, {})
 
     def test_discord_presses_its_own_keybind_buttons(self):
-        self.assertEqual(cerebro.to_intent("discord", {"accion": "microfono"}, {})["id"], "discordmute")
-        self.assertEqual(cerebro.to_intent("discord", {"accion": "ensordecer"}, {})["id"], "discorddeafen")
-        self.assertEqual(cerebro.to_intent("discord", {"accion": None}, {})["id"], "discordmute")
+        self.assertEqual(herramientas.to_intent("discord", {"accion": "microfono"}, {})["id"], "discordmute")
+        self.assertEqual(herramientas.to_intent("discord", {"accion": "ensordecer"}, {})["id"], "discorddeafen")
+        self.assertEqual(herramientas.to_intent("discord", {"accion": None}, {})["id"], "discordmute")
 
     def test_wake_up_alarm_without_period_is_in_the_morning(self):
         self.assertEqual(self.secs("alarma a las 7 y media para despertarme"), 13 * 3600 + 1800)
 
     def test_brain_wake_up_alarm_is_in_the_morning(self):
         args = {"hora": "07:30", "segundos": None, "texto": "Alarma"}
-        intent = cerebro.to_intent("recordatorio", args, {"order": "despiértame a las 7 y media"}, now=EVENING)
+        intent = herramientas.to_intent("recordatorio", args, {"order": "despiértame a las 7 y media"}, now=EVENING)
         self.assertEqual(intent["seconds"], 13 * 3600 + 1800)
-        intent = cerebro.to_intent("recordatorio", args, {"order": "alarma a las 7 y media"}, now=EVENING)
+        intent = herramientas.to_intent("recordatorio", args, {"order": "alarma a las 7 y media"}, now=EVENING)
         self.assertEqual(intent["seconds"], 5400)
 
 
 class YesTest(unittest.TestCase):
     def test_only_a_real_yes_confirms(self):
         for said in ("sí", "vale, hazlo", "dale", "sí, apágalo"):
-            self.assertTrue(cerebro.is_yes(said), said)
+            self.assertTrue(frases.is_yes(said), said)
         for said in ("vale, no lo hagas", "déjalo", "para", "olvídalo", "mejor no", "espera"):
-            self.assertFalse(cerebro.is_yes(said), said)
+            self.assertFalse(frases.is_yes(said), said)
 
     def test_goodnight_asks_before_shutting_down(self):
         self.assertIn("confirm", reglas.interpret("buenas noches", {}))
@@ -77,7 +79,7 @@ class PrivateModeTest(unittest.TestCase):
         for said in ("modo privado", "Jarvis, deja de escucharme", "no me escuches"):
             self.assertEqual(reglas.interpret(said, {}), {"do": "private", "on": True}, said)
         self.assertEqual(reglas.interpret("quita el modo privado", {}), {"do": "private", "on": False})
-        self.assertEqual(cerebro.to_intent("modo_privado", {"silenciar": True}, {}), {"do": "private", "on": True})
+        self.assertEqual(herramientas.to_intent("modo_privado", {"silenciar": True}, {}), {"do": "private", "on": True})
 
 
 class WebTest(unittest.TestCase):
@@ -94,7 +96,7 @@ class WebTest(unittest.TestCase):
     def test_rules(self):
         self.assertEqual(reglas.interpret("abre Netflix", {}), {"do": "web", "site": "netflix"})
         self.assertEqual(reglas.interpret("ábreme marca.com", {})["site"], "marca.com")
-        self.assertEqual(cerebro.to_intent("abrir_web", {"consulta": "twitch.tv"}, {}), {"do": "web", "site": "twitch.tv"})
+        self.assertEqual(herramientas.to_intent("abrir_web", {"consulta": "twitch.tv"}, {}), {"do": "web", "site": "twitch.tv"})
 
 
 class WindowTest(unittest.TestCase):
@@ -127,9 +129,9 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(reglas.interpret("cierra el micro", {})["do"], "mic")
 
     def test_brain_tool(self):
-        self.assertIn("ventana", cerebro.build_schema({})["properties"]["acciones"]["items"]["properties"]
+        self.assertIn("ventana", herramientas.build_schema({})["properties"]["acciones"]["items"]["properties"]
                       ["herramienta"]["enum"])
-        self.assertEqual(cerebro.to_intent("ventana", {"accion": "cerrar", "nombre": "Discord"}, {}),
+        self.assertEqual(herramientas.to_intent("ventana", {"accion": "cerrar", "nombre": "Discord"}, {}),
                          {"do": "window", "action": "cerrar", "name": "Discord"})
 
 
@@ -205,14 +207,14 @@ class SchemaTest(unittest.TestCase):
         # Two audio sessions of the same game made Claude reject the whole schema ("enum must NOT have duplicate items").
         ctx = {"apps": [{"app": "poe.exe", "name": "Path of Exile 2"}, {"app": "poe.exe", "name": "Path of Exile 2"},
                         {"app": "discord.exe", "name": "Discord"}]}
-        self.assertEqual(cerebro._choices(ctx)["app"], ["Path of Exile 2", "Discord"])
+        self.assertEqual(herramientas._choices(ctx)["app"], ["Path of Exile 2", "Discord"])
 
 
 class ShutdownNotGoodnightTest(unittest.TestCase):
     """qwen picked buenas_noches for "apaga el pc en media hora" 2 of 3 times: the music paused and Jarvis said goodbye."""
 
     def intent(self, order, seconds):
-        return cerebro.to_intent("buenas_noches", {"segundos": seconds}, {"order": order})
+        return herramientas.to_intent("buenas_noches", {"segundos": seconds}, {"order": order})
 
     def test_a_timed_shutdown_is_just_a_shutdown(self):
         self.assertEqual(self.intent("apaga el pc en media hora", 1800), {"do": "shutdown_in", "seconds": 1800})
@@ -232,14 +234,14 @@ class SmallTalkTest(unittest.TestCase):
         for order in ("hola jarvis", "gracias", "muchas gracias jarvis", "jajaja qué bueno", "Jajajaja", "¡Qué bueno!",
                       "hasta luego", "genial, gracias"):
             with self.subTest(order):
-                self.assertEqual(cerebro.fix_order(self.VOLUME, order), [])
+                self.assertEqual(herramientas.fix_order(self.VOLUME, order), [])
 
     def test_orders_and_answers_keep_them(self):
         confirm = [{"herramienta": "confirmar_pendiente"}]
         for order, actions in (("sube el volumen", self.VOLUME), ("vale", confirm), ("ok", confirm), ("sí", confirm),
                                ("gracias, y sube el volumen", self.VOLUME)):
             with self.subTest(order):
-                self.assertEqual(cerebro.fix_order(actions, order), actions)
+                self.assertEqual(herramientas.fix_order(actions, order), actions)
 
 
 class DontShutDownTest(unittest.TestCase):
@@ -251,21 +253,21 @@ class DontShutDownTest(unittest.TestCase):
         for tool in ("buenas_noches", "apagar_en", "confirmar_pendiente"):
             for order in ("no apagues el ordenador todavía", "No, no lo apagues", "espera, no quiero que apagues"):
                 with self.subTest(tool=tool, order=order):
-                    self.assertEqual(cerebro.fix_order([{"herramienta": tool, "segundos": 1800}], order), cancel)
+                    self.assertEqual(herramientas.fix_order([{"herramienta": tool, "segundos": 1800}], order), cancel)
 
     def test_other_actions_and_orders_are_kept(self):
         music = [{"herramienta": "musica", "accion": "pausar"}]
-        self.assertEqual(cerebro.fix_order(music, "no apagues el ordenador y pausa la música"), music)
+        self.assertEqual(herramientas.fix_order(music, "no apagues el ordenador y pausa la música"), music)
         off = [{"herramienta": "apagar_en", "segundos": 1800}]
-        self.assertEqual(cerebro.fix_order(off, "apaga el pc en media hora"), off)
+        self.assertEqual(herramientas.fix_order(off, "apaga el pc en media hora"), off)
 
 
 class DontShutDownRemindersTest(unittest.TestCase):
     def test_reminders_are_not_cancelled_unless_named(self):
         cancel = [{"herramienta": "boton_panel", "id": "cancelshutdown"}]
         rem = [{"herramienta": "cancelar_recordatorios"}]
-        self.assertEqual(cerebro.fix_order(rem, "no apagues el ordenador todavía"), cancel)
-        self.assertEqual(cerebro.fix_order(rem, "no apagues el pc pero borra las alarmas"), rem)
+        self.assertEqual(herramientas.fix_order(rem, "no apagues el ordenador todavía"), cancel)
+        self.assertEqual(herramientas.fix_order(rem, "no apagues el pc pero borra las alarmas"), rem)
 
 
 class NeedsInternetTest(unittest.TestCase):
@@ -275,11 +277,11 @@ class NeedsInternetTest(unittest.TestCase):
         for reply in ("Para saber quién ganó el partido del Betis de ayer, necesito buscar esa información.",
                       "Buscando la información sobre el resultado.", "Tendría que consultarlo en internet.", "", "  "):
             with self.subTest(reply):
-                self.assertTrue(cerebro.needs_internet({"respuesta": reply, "acciones": []}))
+                self.assertTrue(herramientas.needs_internet({"respuesta": reply, "acciones": []}))
 
     def test_an_answer_or_an_action_stays_local(self):
-        self.assertFalse(cerebro.needs_internet({"respuesta": "¡Hola! ¿En qué te ayudo?", "acciones": []}))
-        self.assertFalse(cerebro.needs_internet({"respuesta": "Buscando en YouTube.",
+        self.assertFalse(herramientas.needs_internet({"respuesta": "¡Hola! ¿En qué te ayudo?", "acciones": []}))
+        self.assertFalse(herramientas.needs_internet({"respuesta": "Buscando en YouTube.",
                                                  "acciones": [{"herramienta": "poner_video"}]}))
 
 
@@ -287,7 +289,7 @@ class BareNumberIsMinutesTest(unittest.TestCase):
     """After "recuérdame en 10 minutos sacar la pizza", "mejor en 20" came back as 20 seconds 1 time in 3."""
 
     def remind(self, seconds, order):
-        return cerebro.fix_order([{"herramienta": "recordatorio", "segundos": seconds, "texto": "pizza"}], order)
+        return herramientas.fix_order([{"herramienta": "recordatorio", "segundos": seconds, "texto": "pizza"}], order)
 
     def test_a_number_without_unit_is_minutes(self):
         self.assertEqual(self.remind(20, "mejor en 20")[0]["segundos"], 1200)
@@ -317,5 +319,5 @@ class StopWordTest(unittest.TestCase):
     def test_a_stop_is_not_a_yes(self):
         for said in ("vale, para ya", "vale para", "basta", "cállate"):
             with self.subTest(said):
-                self.assertFalse(cerebro.is_yes(said))
-        self.assertTrue(cerebro.is_yes("vale"))
+                self.assertFalse(frases.is_yes(said))
+        self.assertTrue(frases.is_yes("vale"))

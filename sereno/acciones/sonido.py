@@ -1,11 +1,11 @@
 """Volume, mute, microphone, output device and each app's volume."""
 from sereno import app
-from sereno.acciones import accion
+from sereno.acciones import action
 from sereno.windows import audio
 
 
-@accion("volume")
-def volumen(intent):
+@action("volume")
+def volume(intent):
     current = app.STATS.audio.get("volume") or 0
     level = intent["level"] if "level" in intent else current + intent["delta"]
     audio.set_volume(level)
@@ -19,14 +19,14 @@ def volumen(intent):
     return None
 
 
-@accion("mute")
-def silencio(intent):
+@action("mute")
+def mute(intent):
     audio.set_mute(audio.RENDER, intent["on"])
     app.STATS.refresh_audio()
 
 
-@accion("mic")
-def microfono(intent):
+@action("mic")
+def mic(intent):
     if intent.get("toggle"):
         audio.toggle_mute(audio.CAPTURE)
         app.STATS.refresh_audio()
@@ -36,12 +36,12 @@ def microfono(intent):
     return None
 
 
-@accion("device")
-def salida(intent):
+@action("device")
+def output_device(intent):
     audio.set_output_device(intent["id"])
     app.STATS.refresh_audio()
 
 
-@accion("app")
-def volumen_de_app(intent):
+@action("app")
+def app_volume(intent):
     audio.set_app_volume(intent["app"], level=intent.get("level"), mute=intent.get("mute"), delta=intent.get("delta"))

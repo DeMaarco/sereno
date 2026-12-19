@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sereno.servicios import agenda  # noqa: E402
 from sereno.asistente import reglas  # noqa: E402
-from sereno.asistente import cerebro  # noqa: E402
+from sereno.asistente import herramientas  # noqa: E402
 
 DAY = datetime.date(2026, 12, 14)  # a Monday
 
@@ -300,9 +300,9 @@ class RoutingTest(unittest.TestCase):
             self.assertFalse(match(said), said)
 
     def test_brain_tool(self):
-        self.assertEqual(cerebro.to_intent("buenos_dias", {}, {}), {"do": "briefing"})
-        self.assertIn("buenos_dias", cerebro.SPOKEN_TOOLS)
-        self.assertIn("buenos_dias", cerebro.build_schema({})["properties"]["acciones"]["items"]["properties"]
+        self.assertEqual(herramientas.to_intent("buenos_dias", {}, {}), {"do": "briefing"})
+        self.assertIn("buenos_dias", herramientas.SPOKEN_TOOLS)
+        self.assertIn("buenos_dias", herramientas.build_schema({})["properties"]["acciones"]["items"]["properties"]
                       ["herramienta"]["enum"])
 
 
