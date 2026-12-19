@@ -1,13 +1,13 @@
-﻿# Instala Sereno de cero: Python, dependencias, Ollama con su modelo, modelos de voz y una configuración inicial.
+﻿# Instala Sereno de cero: Python, dependencias, LM Studio con su modelo, modelos de voz y una configuración inicial.
 # Se puede repetir: lo que ya está instalado se salta.
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"   # Invoke-WebRequest descarga mucho más rápido sin la barra
 Set-Location $PSScriptRoot
-$Modelo = if ($env:SERENO_MODELO) { $env:SERENO_MODELO } else { "qwen3.5:9b" }
+$Modelo = if ($env:SERENO_MODELO) { $env:SERENO_MODELO } else { "nemotron-3.5-bolt-e4b-artemis" }
 
 function Paso($texto) { Write-Host "`n==> $texto" -ForegroundColor Cyan }
 function Ok($texto) { Write-Host "    $texto" -ForegroundColor Green }
-# Programas externos: cuenta su código de salida, no lo que escriban en stderr (pip y ollama avisan por ahí).
+# Programas externos: cuenta su código de salida, no lo que escriban en stderr (pip avisa por ahí).
 function Ejecutar {
     $antes = $ErrorActionPreference; $ErrorActionPreference = "Continue"
     & $args[0] $args[1..($args.Count - 1)] 2>&1 | ForEach-Object { "    $_" } | Write-Host
@@ -38,15 +38,11 @@ Paso "Dependencias de Python"
 Ejecutar $py[0] $py[1] -m pip install -r requirements.txt --quiet --disable-pip-version-check
 Ok "instaladas"
 
-Paso "Ollama y el modelo $Modelo"
-if (-not (Get-Command ollama -ErrorAction SilentlyContinue)) {
-    Ejecutar winget install -e --id Ollama.Ollama --accept-package-agreements --accept-source-agreements
-    Refrescar-Path
-}
-# Ollama arranca como servicio tras instalarse; si no responde aún, se lanza a mano.
-try { Invoke-RestMethod http://127.0.0.1:11434/api/tags -TimeoutSec 3 | Out-Null }
-catch { Start-Process ollama -ArgumentList "serve" -WindowStyle Hidden; Start-Sleep 5 }
-Ejecutar ollama pull $Modelo
+Paso "LM Studio y el modelo $Modelo"
+# El modelo se descarga desde LM Studio (pestaña Discover); aquí solo se comprueba que el servidor lo ve.
+try { $modelos = (Invoke-RestMethod http://localhost:1235/v1/models -TimeoutSec 3).data.id }
+catch { throw "LM Studio no responde en el puerto 1235: abre LM Studio y arranca el servidor local en ese puerto." }
+if ($modelos -notcontains $Modelo) { throw "LM Studio no tiene el modelo $Modelo: descárgalo desde Discover (lo ves con lms ls)." }
 Ok "modelo listo"
 
 Paso "Modelos de voz"

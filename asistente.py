@@ -61,54 +61,90 @@ def numbers_to_digits(text):
 
 
 def seconds_in(text):
-    m = re.search(r"(\d+)\s*(segundos?|seg|minutos?|min|horas?|h)\b", text)
-    if not m:
-        return None
-    n, unit = int(m.group(1)), m.group(2)
-    if unit.startswith("h"):
-        return n * 3600
-    if unit.startswith("min"):
-        return n * 60
-    return n
+    """Seconds in a duration: "en 2 horas y media" or "en 1 hora y 20 minutos" add up all their parts (only the first
+    number used to count, so they came out as 2 h and 1 h)."""
+    total, found = 0, False
+    for m in re.finditer(r"(\d+)\s*(segundos?|seg|minutos?|min|horas?|h)\b( y media\b)?", text):
+        n, unit = int(m.group(1)), m.group(2)
+        size = 3600 if unit.startswith("h") else 60 if unit.startswith("min") else 1
+        total += n * size + (size // 2 if m.group(3) else 0)
+        found = True
+    return total if found else None
 
 
-def clock_seconds(text, now, wake=False):
+# "a las 7", "a la 1", "a las 7 y media", "a las 7 y 20", "a las 8 menos 10", "a las 9 de la mañana".
+CLOCK = (r"\ba las? (\d{1,2})(?:[ :](\d{2})\b| y (media|cuarto|\d{1,2})\b| menos (cuarto|\d{1,2})\b)?"
+         r"(?: (?:de|por) la (manana|madrugada|tarde|noche))?")
+PERIOD = r"\b(?:de|por) la (manana|madrugada|tarde|noche)\b"
+
+
+def day_offset(text):
+    """0 today, 1 for "mañana", 2 for "pasado mañana"; "de/por/esta mañana" is the morning, not tomorrow."""
+    if re.search(r"\bpasado manana\b", text):
+        return 2
+    if re.search(r"(?<!de la )(?<!por la )(?<!esta )\bmanana\b", text):
+        return 1
+    return 0
+
+
+def clock_seconds(text, now, wake=False, days=None, period=None):
     """Seconds from now (a datetime) to a clock time said in normalized text ("a las 7 y media de la tarde").
     Without "de la mañana/tarde/noche", "a las 7" means the next 7 o'clock, morning or evening,
-    except for a wake-up alarm, which is always in the morning."""
+    except for a wake-up alarm, which is always in the morning. "mañana a las 9" is tomorrow (the day used to be
+    ignored); tomorrow with no period, 1 to 6 o'clock are taken as the afternoon. days/period override the text."""
     wake = wake or re.search(r"\bdesp(ie|e)rt", text)
-    m = re.search(r"\ba las (\d{1,2})(?:[ :](\d{2})\b| y (media|cuarto)| menos (cuarto))?"
-                  r"(?: de la (manana|madrugada|tarde|noche))?", text)
+    text = re.sub(r"\ba la una\b", "a la 1", text)  # numbers_to_digits keeps "una" unless a unit follows
+    m = re.search(CLOCK, text)
     if not m:
         return None
     h, minute = int(m.group(1)), int(m.group(2) or 0)
     if m.group(3):
-        minute = 30 if m.group(3) == "media" else 15
+        minute = {"media": 30, "cuarto": 15}.get(m.group(3)) or int(m.group(3))
     if m.group(4):
-        h, minute = h - 1, 45
-    if h > 23 or minute > 59:
+        h, minute = h - 1, 60 - ({"cuarto": 15}.get(m.group(4)) or int(m.group(4)))
+    if h < 0 or h > 23 or minute > 59 or minute < 0:
         return None
-    period = m.group(5)
+    period = period or m.group(5)
+    if not period:
+        found = re.search(PERIOD, text)
+        period = found.group(1) if found else None
     if period in ("tarde", "noche") and h < 12:
         h += 12
     elif period in ("noche", "madrugada") and h == 12:
         h = 0
-    target = now.replace(hour=h % 24, minute=minute, second=0, microsecond=0)
-    candidates = [target]
-    if not period and h < 12 and not wake:
-        candidates.append(target.replace(hour=h + 12))
+    if days is None:
+        days = day_offset(text)
+
+    def secs(day, hour):
+        when = datetime.datetime.combine(day, datetime.time(hour % 24, minute))
+        # Through timestamps, so a night with a clock change still rings at the hour said.
+        return when.timestamp() - now.timestamp()
+
+    if days:
+        day = now.date() + datetime.timedelta(days=days)
+        if not period and not wake and 1 <= h <= 6:
+            h += 12
+        return int(secs(day, h))
+    # 0 o'clock only comes from a 24 h time ("00:00"): it is never the afternoon.
+    hours = [h] + ([h + 12] if not period and 0 < h < 12 and not wake else [])
     best = None
-    for c in candidates:
-        secs = (c - now).total_seconds()
-        if secs <= 0:
-            secs += 86400
-        best = secs if best is None else min(best, secs)
+    for hour in hours:
+        left = secs(now.date(), hour)
+        if left <= 0:
+            left = secs(now.date() + datetime.timedelta(days=1), hour)
+        best = left if best is None else min(best, left)
     return int(best)
 
 
 def percent_in(text):
     m = re.search(r"(\d{1,3})\s*(%|por ?ciento)?", text)
     return max(0, min(100, int(m.group(1)))) if m else None
+
+
+def relative(text):
+    """"sube el volumen 20 puntos" / "baja un 10%" change it by that much; "sube el volumen al 50" sets it."""
+    return bool(re.search(r"\b(sube|baja|mas alto|mas bajo|mas fuerte|mas flojo)\b", text)) and \
+        not re.search(r"\b(al?|hasta(?: el)?)\s+\d", text)
 
 
 def initials(name):
@@ -157,15 +193,17 @@ def drop_articles(text):
 
 def clean(raw):
     text = numbers_to_digits(norm(raw))
-    text = re.sub(r"^(oye|hey|eh|por favor|porfa)\s+", "", text)
+    text = re.sub(r"^(oye|hey|eh|venga|por favor|porfa)\s+", "", text)
     return re.sub(r"\s+(por favor|porfa|porfavor)$", "", text)
 
 
 # Whole sentences only: a keyword search would turn "se me bloquea el juego" into locking the PC.
 QUICK = re.compile(r"^(?:"
-                   r"(?:sube|baja) el volumen|(?:pon el )?volumen al? \d{1,3}(?: por ciento)?|"
+                   r"(?:sube|baja)(?: un poco| un poquito)?(?: mas)? el volumen(?: un poco| un poquito)?(?: mas)?|"
+                   r"(?:pon el )?volumen al? \d{1,3}(?: por ciento)?|"
                    r"(?:pausa|para|quita) la musica|pausa|(?:pon|reanuda) la musica|"
                    r"(?:siguiente|pasa la|salta la)(?: cancion)?|(?:la )?cancion anterior|"
+                   r"(?:adelanta|pasa|salta|cambia)(?: el| este| de)? tema(?: de ahora)?|siguiente tema|"
                    r"(?:silencia|mutea|apaga|activa|enciende) el micro(?:fono)?|"
                    r"que hora es|que dia es(?: hoy)?|cancela el apagado|bloquea el (?:pc|ordenador)"
                    r")$")
@@ -176,12 +214,54 @@ QUICK = re.compile(r"^(?:"
 # it most likely means the music, so it stays with the model.
 STOP = re.compile(r"^(?:(?:basta|calla|callate|deja de hablar)(?: ya)?|ya vale)(?: jarvis)?$")
 
+# Short moves on the window in front, said one after another while looking at it: whole phrases only, so "baja el
+# volumen" or "baja a comprar pan" never scroll. The first match wins: "baja un poco" before "baja".
+NAV = [(re.compile(r"^(?:%s)$" % pattern), key) for pattern, key in (
+    (r"(?:baja|bajar|bajale|ve abajo|mas abajo|sigue bajando|baja mas)", "pagina_abajo"),
+    (r"(?:baja|bajar|bajale|mas abajo) un poco(?: mas)?|un poco mas abajo", "abajo"),
+    (r"(?:sube|subir|subele|ve arriba|mas arriba|sigue subiendo|sube mas)", "pagina_arriba"),
+    (r"(?:sube|subir|subele|mas arriba) un poco(?: mas)?|un poco mas arriba", "arriba"),
+    (r"(?:ve |vete |baja |vuelve )?(?:al final|abajo del todo|hasta abajo)", "final"),
+    (r"(?:ve |vete |sube |vuelve )?(?:al principio|arriba del todo|hasta arriba)", "principio"),
+    # "atrás, que no sé qué he hecho": the reason after it changes nothing.
+    (r"(?:vuelve |ve |vete )?(?:para )?atras(?: un poco)?(?: que .*)?|(?:vuelve a la )?pagina (?:anterior|antes)",
+     "atras"),
+    (r"(?:ve |vete )?(?:hacia )?adelante|pagina siguiente", "adelante"),
+    (r"(?:recarga|actualiza)(?: la pagina)?", "recargar"),
+    (r"(?:abre )?(?:una )?nueva pestana", "nueva_pestana"),
+    (r"(?:pasa a la |ve a la )?(?:siguiente pestana|pestana siguiente)", "pestana_siguiente"),
+    (r"(?:vuelve a la |ve a la )?pestana anterior", "pestana_anterior"))]
+NAV_MAX_REPEAT = 5
+# Only moves repeat: "recarga, recarga" is a gun being reloaded.
+NAV_REPEATS = {"pagina_abajo", "pagina_arriba", "abajo", "arriba", "atras", "adelante"}
+# "Jarvis, baja" also means the volume: these move the page only with a page in front (ctx["reading"]).
+VOLUME_LIKE = re.compile(r"^(?:baja|bajar|bajale|sube|subir|subele)\b")
+
+
+def nav(text):
+    """{"do": "nav", "key", "count"} for a short move ("baja, baja, baja" moves three times), else None."""
+    words = text.split()
+    for size in range(1, len(words) // 2 + 1):
+        part = words[:size]
+        if len(words) % size == 0 and words == part * (len(words) // size):
+            text, count = " ".join(part), len(words) // size
+            break
+    else:
+        count = 1
+    key = next((key for pattern, key in NAV if pattern.match(text)), None)
+    if not key or (count > 1 and key not in NAV_REPEATS):
+        return None
+    return {"do": "nav", "key": key, "count": min(count, NAV_MAX_REPEAT)}
+
 
 def quick(raw, ctx):
     """The intent for an order clear enough to run without asking the model, else None."""
     text = clean(raw)
     if STOP.match(text):
         return {"do": "hush"}
+    moves = nav(text)
+    if moves and (ctx.get("reading", True) or not VOLUME_LIKE.match(text)):
+        return moves
     if not QUICK.match(text):
         return None
     intent = interpret(raw, ctx)
@@ -210,9 +290,10 @@ def interpret(raw, ctx):
         secs = seconds_in(text) or clock_seconds(text, datetime.datetime.now())
         if not secs:
             return {"say": "¿Dentro de cuánto? Por ejemplo: recuérdame en 10 minutos sacar la pizza."}
-        what = re.sub(r"(en|dentro de|de)?\s*\d+\s*(segundos?|seg|minutos?|min|horas?|h)\b", "", m.group(2))
-        what = re.sub(r"\ba las \d{1,2}( \d{2}| y media| y cuarto| menos cuarto)?( de la (manana|madrugada|tarde|noche))?",
-                      "", what).strip()
+        what = re.sub(r"(en|dentro de|de)?\s*\d+\s*(segundos?|seg|minutos?|min|horas?|h)\b( y media\b)?", "", m.group(2))
+        what = re.sub(r"\ba la una\b", "a la 1", what)
+        what = re.sub(CLOCK, "", what)
+        what = re.sub(PERIOD + r"|\b(?:pasado )?manana\b|\by\b(?=\s*$)", "", what).strip()
         what = re.sub(r"^(que|de|para)\s+", "", what).strip() or "Se acabó el tiempo"
         return {"do": "remind", "seconds": secs, "text": what[:120]}
 
@@ -298,8 +379,12 @@ def interpret(raw, ctx):
         if re.search(r"\b(quita el silencio|desmutea|desilencia|activa)\b", text):
             return {"do": "app", "app": app["app"], "mute": False, "say": "%s con sonido." % app["name"]}
         pct = percent_in(text)
-        if pct is not None:
+        if pct is not None and not relative(text):
             return {"do": "app", "app": app["app"], "level": pct, "say": "%s al %d%%." % (app["name"], pct)}
+        if pct is not None:
+            delta = -pct if re.search(r"\b(baja|mas bajo|mas flojo)\b", text) else pct
+            return {"do": "app", "app": app["app"], "delta": delta,
+                    "say": "%s %s." % ("Bajo" if delta < 0 else "Subo", app["name"])}
         if re.search(r"\b(sube|mas alto|mas fuerte)\b", text):
             return {"do": "app", "app": app["app"], "delta": 15, "say": "Subo %s." % app["name"]}
         if re.search(r"\b(baja|mas bajo|mas flojo)\b", text):
@@ -308,25 +393,29 @@ def interpret(raw, ctx):
     if re.search(r"\b(volumen|sube|baja|mas alto|mas bajo|mas fuerte|mas flojo)\b", text) and \
             not re.search(r"\b(abre|busca)\b", text):
         pct = percent_in(text)
-        if pct is not None and not re.search(r"\b(sube|baja)\b.*\b(un|en)\b", text):
+        if pct is not None and not relative(text):
             return {"do": "volume", "level": pct, "say": "Volumen al %d%%." % pct}
         step = pct if pct is not None else 10
         if re.search(r"\b(baja|mas bajo|mas flojo)\b", text):
             return {"do": "volume", "delta": -step, "say": "Bajo el volumen."}
         return {"do": "volume", "delta": step, "say": "Subo el volumen."}
 
-    if re.search(r"\b(silencia|mutea|silencio|calla|quita el sonido)\b", text):
-        return {"do": "mute", "on": True, "say": "Silenciado."}
+    # Unmute first: "quita el silencio" contains "silencio" and used to mute.
     if re.search(r"\b(quita el silencio|desmutea|desilencia|activa el sonido)\b", text):
         return {"do": "mute", "on": False, "say": "Sonido activado."}
+    if re.search(r"\b(silencia|mutea|silencio|calla|quita el sonido)\b", text):
+        return {"do": "mute", "on": True, "say": "Silenciado."}
 
-    if re.search(r"\b(siguiente|pasa(la)?|salta(la)?|otra cancion|la proxima)\b", text):
+    if re.search(r"\b(siguiente|pasa(la)?|salta(la)?|adelanta|otra cancion|la proxima)\b", text):
         return {"do": "action", "id": "next", "say": ""}
     if re.search(r"\b(anterior|atras|la de antes|repite)\b", text):
         return {"do": "action", "id": "prev", "say": ""}
-    if re.search(r"^(pausa|pausar|para|parar|stop|quita la musica)$", text) or re.search(r"\b(pausa|pausar)\b", text):
+    # QUICK lets "para/pausa/quita la música" and "reanuda/pon la música" skip the model: they must land here, not
+    # fall through to APP_WORDS ("musica" -> open Spotify).
+    if re.search(r"^(pausa|pausar|para|parar|stop|(?:para|pausa|quita) la musica)$", text) or \
+            re.search(r"\b(pausa|pausar)\b", text):
         return {"do": "media", "play": False, "say": ""}
-    if re.search(r"^(play|reproduce|reproducir|continua|sigue|dale|reanuda|pon (la )?musica|pon algo)$", text):
+    if re.search(r"^(play|reproduce|reproducir|continua|sigue|dale|reanuda|(?:pon|reanuda) (la )?musica|pon algo)$", text):
         return {"do": "media", "play": True, "say": ""}
 
     m = re.match(r"^(?:busca|buscar|googlea)\s+(?:en\s+)?youtube\s+(.+)$", text) or \

@@ -226,7 +226,7 @@ class ShutdownNotGoodnightTest(unittest.TestCase):
 
 class SmallTalkTest(unittest.TestCase):
     """ "hola jarvis" or "jajaja qué bueno" came back as a volume change ~2 times in 10."""
-    VOLUME = [{"herramienta": "volumen_general", "nivel": 40}]
+    VOLUME = [{"herramienta": "volumen_general", "cambio": 10}]
 
     def test_small_talk_drops_actions(self):
         for order in ("hola jarvis", "gracias", "muchas gracias jarvis", "jajaja qué bueno", "Jajajaja", "¡Qué bueno!",

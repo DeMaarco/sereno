@@ -2,7 +2,7 @@
 
 # Sereno
 
-Asistente de voz en español que funciona en tu propio PC con Windows. Usa un modelo local (qwen3.5:9b con Ollama), así
+Asistente de voz en español que funciona en tu propio PC con Windows. Usa un modelo local (Nemotron Bolt E4B con LM Studio), así
 que tus datos no salen del ordenador. Solo recurre a Claude cuando hace falta internet, cuando el modelo local falla o
 mientras juegas, para dejarle la GPU al juego.
 
@@ -29,10 +29,10 @@ llama diciendo «Jarvis».
 ## Cómo funciona
 
 ```
-micrófono ─▶ Vosk (palabra de activación) ─▶ faster-whisper (transcripción)
+micrófono ─▶ Vosk (palabra de activación) ─▶ Parakeet (transcripción)
                                                    │
                                                    ▼
-               reglas ◀──── cerebro ────▶ qwen3.5:9b en Ollama (local)
+               reglas ◀──── cerebro ────▶ Nemotron Bolt en LM Studio (local)
                                 │            └─▶ Claude (internet, fallos o partida en curso)
                                 ▼
                     herramientas (correo, música, agenda, PC…)
@@ -88,12 +88,12 @@ redondo de arriba abre el asistente, para escribirle o hablarle.
 Descarga el repo y haz doble clic en **`instalar.bat`**. El instalador:
 
 1. instala Python 3.12 si no lo tienes (con `winget`) y las dependencias;
-2. instala Ollama y descarga el modelo `qwen3.5:9b`, unos 6 GB;
+2. comprueba que LM Studio tiene el modelo `nemotron-3.5-bolt-e4b-artemis` y su servidor en el puerto 1235;
 3. descarga los modelos de voz: Vosk para la palabra de activación y Kokoro para la voz;
 4. crea `panel-config.json` con un PIN aleatorio y te pregunta tu ciudad.
 
 Puedes repetirlo las veces que quieras: lo que ya está instalado se lo salta. Para usar otro modelo, lánzalo desde una consola
-con la variable `SERENO_MODELO`: `set SERENO_MODELO=qwen3:8b && instalar.bat`.
+con la variable `SERENO_MODELO`: `set SERENO_MODELO=otro-modelo && instalar.bat`.
 
 Cuando termine, arranca con `Iniciar panel.bat` y abre `http://localhost:8800`.
 
@@ -110,11 +110,7 @@ Si prefieres hacerlo paso a paso:
    pip install -r requirements.txt
    ```
 
-2. **Instala [Ollama](https://ollama.com) y descarga el modelo:**
-
-   ```
-   ollama pull qwen3.5:9b
-   ```
+2. **Instala [LM Studio](https://lmstudio.ai), descarga el modelo `nemotron-3.5-bolt-e4b-artemis` y arranca su servidor local en el puerto 1235.**
 
 3. **Descarga los modelos de voz en `models/`:**
 
@@ -122,7 +118,8 @@ Si prefieres hacerlo paso a paso:
    | --- | --- | --- |
    | `models/vosk-model-small-es-0.42/` | Detecta la palabra de activación | [alphacephei.com/vosk/models](https://alphacephei.com/vosk/models), descomprimido |
    | `models/kokoro/` | La voz: `kokoro-v1.0.int8.onnx` (o `kokoro-v1.0.onnx`, que ocupa ~400 MB más de RAM) y `voices-v1.0.bin` | [kokoro-onnx, releases](https://github.com/thewh1teagle/kokoro-onnx/releases) |
-   | `models/whisper/` | Transcripción (faster-whisper small) | Se descarga sola la primera vez |
+   | `models/parakeet/` | Transcripción (Parakeet TDT 0.6B v3, ~670 MB) | Se descarga sola la primera vez |
+   | `models/whisper/` | Transcripción de respaldo (faster-whisper small), solo si Parakeet no carga | Se descarga sola si hace falta |
 
 4. **Crea tu configuración:** copia `panel-config.example.json` como `panel-config.json` y cambia como mínimo:
 
@@ -131,9 +128,9 @@ Si prefieres hacerlo paso a paso:
    | `pin` | El PIN que pide el panel desde otro dispositivo |
    | `ciudad` | Tu ciudad para el tiempo, por ejemplo `"Granada"` |
    | `allowed_ips` | Las IP de la tablet o el móvil que pueden entrar. Si está vacía, nadie de fuera entra |
-   | `local_model` | Otro modelo de Ollama, si no quieres `qwen3.5:9b` |
+   | `local_model` | Otro modelo de LM Studio, si no quieres `nemotron-3.5-bolt-e4b-artemis` |
    | `wake_word` | La palabra para llamarlo (por defecto `jarvis`) |
-| `cortar_hablando` | Si hablarle mientras responde lo corta. Por defecto solo con cascos; `true` o `false` para forzarlo |
+| `cortar_hablando` | Si hablarle mientras responde lo corta. Por defecto no (decir «Jarvis» siempre lo corta); `"auto"` solo con cascos, `true` siempre |
 
 5. **Arranca** con `Iniciar panel.bat` (o `python server.py`) y abre `http://localhost:8800`.
 
@@ -189,8 +186,9 @@ Cada orden sigue este camino:
 
 1. **Escuchar.** Vosk escucha todo el rato sin conexión, pero solo reconoce la palabra de activación. Al oírla, suena un
    aviso y empieza a grabar.
-2. **Transcribir.** faster-whisper pasa a texto lo que dices y comprueba que de verdad dijiste «Jarvis». Así evita que se
-   despierte con la tele. Si no saca nada, Silero comprueba que haya alguien hablando y no solo ruido.
+2. **Transcribir.** Parakeet pasa a texto lo que dices y comprueba que de verdad dijiste «Jarvis». Así evita que se
+   despierte con la tele. Los nombres de tus programas y juegos se corrigen con lo que Sereno aprendió solo, diciéndolos
+   con sus voces sintéticas (`data/nombres.json`). Si no saca nada, Silero comprueba que haya alguien hablando y no solo ruido.
 3. **Decidir.** El cerebro manda la frase a qwen con la lista de herramientas, y qwen devuelve en JSON qué hacer y con
    qué datos. Si qwen no está disponible, decide con reglas; si hace falta internet, se lo pregunta a Claude.
 4. **Hacer y responder.** El panel ejecuta la acción y Kokoro dice la respuesta frase a frase: la primera suena mientras
@@ -221,7 +219,7 @@ Cada orden sigue este camino:
 | Qué pasa | Qué mirar |
 | --- | --- |
 | No se despierta | Que el micrófono sea el predeterminado de Windows. Con altavoces puede oírse a sí mismo: mejor con cascos |
-| Tarda mucho o dice que no ha podido | Que Ollama esté abierto (`ollama ps`) y que la GPU tenga VRAM libre |
+| Tarda mucho o dice que no ha podido | Que LM Studio esté abierto con el servidor en el puerto 1235 (`lms ps`) y que la GPU tenga VRAM libre |
 | No habla por el PC | Faltan los ficheros de `models/kokoro/`. El estado del panel dice «sin kokoro» y la voz sale por el móvil |
 | La tablet no entra | La consola muestra «Bloqueado: IP…». Permítela con `python server.py --permitir IP` |
 | El correo da error | IMAP activado en Gmail y una contraseña de aplicación, no la de tu cuenta |

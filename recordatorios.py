@@ -5,6 +5,7 @@ import time
 
 # An alarm missed while the PC was off still rings at start-up if it is this recent; older ones are dropped.
 MISSED_MS = 12 * 3600 * 1000
+CHUNK = 7 * 24 * 3600  # longest single wait, well under threading.TIMEOUT_MAX
 
 
 class Reminders:
@@ -41,6 +42,8 @@ class Reminders:
             with self.lock:
                 data = [dict(r) for r in self.pending]
             tmp = self.path + ".tmp"
+            # data/ is git-ignored, so a fresh clone that skipped instalar.bat does not have it yet.
+            os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False)
             os.replace(tmp, self.path)
@@ -48,9 +51,21 @@ class Reminders:
     def _schedule(self, item, seconds):
         with self.lock:
             self.pending.append(item)
-        timer = threading.Timer(seconds, self._fire, args=(item,))
+        self._arm(item, seconds)
+
+    def _arm(self, item, seconds):
+        # threading.Timer cannot wait longer than threading.TIMEOUT_MAX (~49.7 days on Windows): the wait failed
+        # inside the timer thread and a "recuérdame en dos meses" never rang. Long waits go in hops.
+        hop = min(seconds, CHUNK)
+        timer = threading.Timer(hop, self._fire if hop >= seconds else self._rearm, args=(item,))
         timer.daemon = True
         timer.start()
+
+    def _rearm(self, item):
+        with self.lock:
+            if item not in self.pending:
+                return  # cancelled meanwhile
+        self._arm(item, max(0.0, (item["due"] - time.time() * 1000) / 1000))
 
     def add(self, seconds, text):
         with self.lock:

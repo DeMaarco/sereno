@@ -20,15 +20,45 @@ HOURS = ["doce", "una", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho
 
 # ---------------------------------------------------------------- ICS
 
+def _zone(params):
+    """The ZoneInfo named by a TZID parameter, or None (no TZID, or a name the tz database does not know, such as
+    Outlook's "(UTC+01:00) Madrid": those stay as local time, as before)."""
+    m = re.search(r';TZID=("[^"]*"|[^;:]*)', params, re.I)
+    if not m:
+        return None
+    name = m.group(1).strip('"').strip()
+    try:
+        import zoneinfo
+        return zoneinfo.ZoneInfo(name)
+    except Exception:
+        return None
+
+
 def _ics_date(params, value):
-    """(naive datetime, all_day, utc)."""
+    """(naive datetime, all_day, utc). A TZID time is converted to this PC's local time: an invitation at 10:00
+    Europe/London used to be announced at 10:00 Madrid time."""
     value = value.strip()
     if re.search(r"VALUE=DATE(?!-)", params) or len(value) == 8:
         return datetime.datetime.strptime(value, "%Y%m%d"), True, False
     if value.endswith("Z"):
         return datetime.datetime.strptime(value, "%Y%m%dT%H%M%SZ"), False, True
-    # Floating or TZID: taken as local time, like the widget (every calendar in use is Europe/Madrid).
-    return datetime.datetime.strptime(value, "%Y%m%dT%H%M%S"), False, False
+    naive = datetime.datetime.strptime(value, "%Y%m%dT%H%M%S")
+    zone = _zone(params)
+    if zone is not None:
+        return naive.replace(tzinfo=zone).astimezone().replace(tzinfo=None), False, False
+    # Floating time: local, like the widget.
+    return naive, False, False
+
+
+def _duration(value):
+    """RFC 5545 DURATION ("PT1H30M", "P1D", "P2W") as a timedelta."""
+    m = re.fullmatch(r"([+-])?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?", value.strip())
+    if not m:
+        raise ValueError("DURATION no válida: %s" % value)
+    sign, w, d, h, mi, sec = m.groups()
+    delta = datetime.timedelta(weeks=int(w or 0), days=int(d or 0), hours=int(h or 0), minutes=int(mi or 0),
+                               seconds=int(sec or 0))
+    return -delta if sign == "-" else delta
 
 
 def _to_local(utc):
@@ -59,7 +89,8 @@ def read_events(text):
         if line in ("BEGIN:VALARM", "END:VALARM"):
             alarm = line == "BEGIN:VALARM"
             continue
-        m = re.match(r"^([^:;]+)((?:;[^:]*)?):(.*)$", line)
+        # Parameter values may be quoted and hold colons: DTSTART;TZID="(UTC+01:00) Madrid":2026... (Outlook).
+        m = re.match(r'^([^:;]+)((?:;(?:"[^"]*"|[^:;"])*)*):(.*)$', line)
         if alarm or not m:
             continue
         name, params, value = m.group(1).upper(), m.group(2), m.group(3)
@@ -82,6 +113,8 @@ def _read_property(cur, name, params, value):
         cur["start"] = _ics_date(params, value)
     elif name == "DTEND":
         cur["end"] = _ics_date(params, value)
+    elif name == "DURATION":
+        cur["duration"] = _duration(value)
     elif name == "RECURRENCE-ID":
         cur["recid"] = _ics_date(params, value)
     elif name == "EXDATE":
@@ -95,40 +128,105 @@ def _read_property(cur, name, params, value):
         cur["rule"] = rule
 
 
-def _add_months(d, n):
-    """Like .NET AddMonths: the day is clamped to the end of a shorter month."""
-    y, m = divmod(d.month - 1 + n, 12)
-    y += d.year
-    return d.replace(year=y, month=m + 1, day=min(d.day, calendar.monthrange(y, m + 1)[1]))
-
-
 WEEKDAYS = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
+LIMITS = {"DAILY": 20000, "WEEKLY": 5000, "MONTHLY": 2000, "YEARLY": 300}
+
+
+def _ints(text):
+    return [int(x) for x in (text or "").split(",") if x.strip().lstrip("+-").isdigit()]
+
+
+def _bydays(text):
+    """"2TU,-1FR,MO" -> [(2, 1), (-1, 4), (None, 0)]."""
+    out = []
+    for part in (text or "").split(","):
+        m = re.fullmatch(r"\s*([+-]?\d+)?([A-Za-z]{2})\s*", part)
+        if m and m.group(2).upper() in WEEKDAYS:
+            out.append((int(m.group(1)) if m.group(1) else None, WEEKDAYS[m.group(2).upper()]))
+    return out
+
+
+def _in_month(year, month, days, monthdays):
+    """Days of one month that match BYDAY (with "2TU"/"-1FR" ordinals) and BYMONTHDAY (negative from the end)."""
+    last = calendar.monthrange(year, month)[1]
+    all_days = [datetime.date(year, month, d) for d in range(1, last + 1)]
+    found = None
+    if monthdays:
+        found = {datetime.date(year, month, d if d > 0 else last + 1 + d) for d in monthdays
+                 if 1 <= (d if d > 0 else last + 1 + d) <= last}
+    if days:
+        picked = set()
+        for nth, wd in days:
+            same = [d for d in all_days if d.weekday() == wd]
+            if nth is None:
+                picked.update(same)
+            elif -len(same) <= nth <= len(same) and nth != 0:
+                picked.add(same[nth - 1] if nth > 0 else same[nth])
+        found = picked if found is None else found & picked
+    return found
 
 
 def _occurrences(start, rule):
+    """Start datetimes of a recurring event, in order. Handles FREQ DAILY/WEEKLY/MONTHLY/YEARLY with INTERVAL, BYDAY
+    (ordinals too: the second Tuesday), BYMONTHDAY, BYMONTH, BYSETPOS and WKST. A plain monthly/yearly rule on a day
+    a month lacks (the 31st, 29 February) is clamped to the month's last day, as the desktop widget does; with an
+    explicit BYMONTHDAY the missing days are skipped, as RFC 5545 says."""
     if not rule:
         yield start
         return
+    freq = (rule.get("FREQ") or "").upper()
+    if freq not in LIMITS:
+        yield start  # HOURLY and the like: at least the first one, instead of the event vanishing
+        return
     step = max(1, int(rule.get("INTERVAL") or 1))
-    freq = rule.get("FREQ")
-    if freq == "DAILY":
-        for k in range(20000):
-            yield start + datetime.timedelta(days=step * k)
-    elif freq == "MONTHLY":
-        for k in range(5000):
-            yield _add_months(start, step * k)
-    elif freq == "YEARLY":
-        for k in range(1000):
-            yield _add_months(start, 12 * step * k)
-    elif freq == "WEEKLY":
-        days = [WEEKDAYS.get(re.sub(r"[^A-Za-z]", "", d).upper()) for d in rule["BYDAY"].split(",")] \
-            if rule.get("BYDAY") else [start.weekday()]
-        offsets = sorted({d for d in days if d is not None})
-        midnight = datetime.datetime.combine(start.date(), datetime.time())
-        week = midnight - datetime.timedelta(days=start.weekday())
-        for k in range(5000):
-            for o in offsets:
-                yield week + datetime.timedelta(days=7 * step * k + o) + (start - midnight)
+    days, monthdays = _bydays(rule.get("BYDAY")), _ints(rule.get("BYMONTHDAY"))
+    months, setpos = _ints(rule.get("BYMONTH")), _ints(rule.get("BYSETPOS"))
+    wkst = WEEKDAYS.get((rule.get("WKST") or "MO").upper(), 0)
+    first = start.date()
+    time_of_day = start - datetime.datetime.combine(first, datetime.time())
+    for k in range(LIMITS[freq]):
+        if freq == "DAILY":
+            d = first + datetime.timedelta(days=step * k)
+            dates = [d] if (not months or d.month in months) and (not monthdays or d.day in monthdays) and (
+                not days or d.weekday() in {wd for _, wd in days}) else []
+        elif freq == "WEEKLY":
+            week = first - datetime.timedelta(days=(first.weekday() - wkst) % 7) + datetime.timedelta(weeks=step * k)
+            wds = sorted({wd for _, wd in days} or {first.weekday()}, key=lambda wd: (wd - wkst) % 7)
+            dates = [week + datetime.timedelta(days=(wd - wkst) % 7) for wd in wds]
+            dates = [d for d in dates if not months or d.month in months]
+        elif freq == "MONTHLY":
+            y, m = divmod(first.month - 1 + step * k, 12)
+            y, m = first.year + y, m + 1
+            if months and m not in months:
+                continue
+            found = _in_month(y, m, days, monthdays)
+            if found is None:
+                found = {datetime.date(y, m, min(first.day, calendar.monthrange(y, m)[1]))}
+            dates = sorted(found)
+        else:  # YEARLY
+            y = first.year + step * k
+            found = set()
+            for m in months or [first.month]:
+                if not days and not monthdays:
+                    found.add(datetime.date(y, m, min(first.day, calendar.monthrange(y, m)[1])))
+                elif days and not months and not monthdays and any(n for n, _ in days):
+                    # "20MO" with no BYMONTH counts within the year.
+                    for nth, wd in days:
+                        same = [datetime.date(y, mm, dd) for mm in range(1, 13)
+                                for dd in range(1, calendar.monthrange(y, mm)[1] + 1)
+                                if datetime.date(y, mm, dd).weekday() == wd]
+                        if nth is None:
+                            found.update(same)
+                        elif nth and -len(same) <= nth <= len(same):
+                            found.add(same[nth - 1] if nth > 0 else same[nth])
+                    break
+                else:
+                    found |= _in_month(y, m, days, monthdays) or set()
+            dates = sorted(found)
+        if setpos:
+            dates = sorted({dates[p - 1 if p > 0 else p] for p in setpos if p and -len(dates) <= p <= len(dates)})
+        for d in dates:
+            yield datetime.datetime.combine(d, datetime.time()) + time_of_day
 
 
 def day_events(text, day):
@@ -145,6 +243,8 @@ def day_events(text, day):
         loc_start = _local(ev["start"])
         if ev.get("end"):
             dur = _local(ev["end"]) - loc_start
+        elif ev.get("duration"):
+            dur = ev["duration"]  # DURATION instead of DTEND: was taken as zero length and hidden once started
         else:
             dur = datetime.timedelta(days=1) if all_day else datetime.timedelta()
         rule = ev.get("rule")
@@ -351,8 +451,9 @@ def spoken_time(t):
 
 def speakable(text):
     """Turns what reads fine on screen into what Kokoro says well."""
-    text = re.sub(r"\b(\d{1,2}):(\d{2})\b",
-                  lambda m: spoken_time(datetime.time(int(m.group(1)) % 24, int(m.group(2)))), text)
+    # Only real times: "98:95" in a mail subject (a score) raised here and took the whole morning briefing down.
+    text = re.sub(r"\b([01]?\d|2[0-3]):([0-5]\d)\b",
+                  lambda m: spoken_time(datetime.time(int(m.group(1)), int(m.group(2)))), text)
     text = re.sub(r"\b(\d+(?:,\d+)?)\s*L\b", r"\1 litros", text)
     text = re.sub(r"\b(\d+)-(\d+)\s*min\b", r"\1 a \2 minutos", text)
     text = re.sub(r"\bmin\b", "minutos", text)

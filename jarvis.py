@@ -140,6 +140,37 @@ class Whisper:
         return " ".join(s.text.strip() for s in segments if is_speech(s)).strip()
 
 
+class Parakeet:
+    """NVIDIA's Parakeet TDT 0.6B v3 through onnx-asr, on the CPU: 0.1 s an order against Whisper small's 1.2 s on a
+    Ryzen 5 7600X, as good on everyday Spanish. It takes no prompt; installed names are fixed afterwards by nombres.py
+    (.local/sereno-stt/parakeet_vs_whisper.py). Downloaded into `root` (~670 MB) the first time."""
+
+    def __init__(self, root, threads=4):
+        self.model = None
+        self.status = "cargando"
+        threading.Thread(target=self._load, args=(root, threads), daemon=True).start()
+
+    def _load(self, root, threads):
+        try:
+            import onnx_asr
+            import onnxruntime
+            # Capped like Whisper's, so an order spoken mid-game doesn't take every core from the game.
+            opts = onnxruntime.SessionOptions()
+            opts.intra_op_num_threads = threads
+            self.model = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3", root, quantization="int8", sess_options=opts)
+            self.status = "listo"
+        except Exception as exc:
+            self.status = "no disponible: %s" % exc
+
+    def text(self, audio):
+        """`audio`: float32 samples at 16 kHz."""
+        return self.model.recognize(audio, sample_rate=RATE).strip() if self.model else ""
+
+    def __call__(self, pcm):
+        import numpy
+        return self.text(numpy.frombuffer(pcm, dtype=numpy.int16).astype(numpy.float32) / 32768.0)
+
+
 # What Whisper writes over noise or silence, learnt from subtitled videos; never a real order.
 HALLUCINATION = re.compile(r"amara\.org|subt[ií]tulos (realizados|por)|gracias por ver|suscr[ií]bete", re.I)
 
@@ -220,6 +251,11 @@ class Early:
         finally:
             job["done"].set()
 
+    def ready(self):
+        """The early text if it is done and still covers everything said, without waiting; else None."""
+        job = self.job
+        return job["text"] if job and job["done"].is_set() and job["valid"] else None
+
     def take(self):
         """The early text if it covers everything said, else None (the caller transcribes the whole order)."""
         job, self.job = self.job, None
@@ -233,9 +269,30 @@ class Early:
 # 100 ms chunks of voice in a row that cut Jarvis off: long enough that a cough or a click doesn't.
 BARGE_CHUNKS = 4
 
+# Vosk closes a stretch of speech at a short breath; the order only ends after this much more silence (100 ms chunks).
+ORDER_PAUSE_CHUNKS = 7
 
-# How Whisper may spell "Jarvis" in Spanish: Jarvis, Yarvis, Harvis, Charvis, Carvis, Jarbis, Jervis...
-JARVIS_LIKE = r"(?:j|y|ll|h|ch|sh|g|dj|c|k)[aáeé]r{0,2}[vb][ií]e?s?"
+# In the short-move window, an order that already reads as a move ends after this much of no change (100 ms chunks).
+EAGER_CHUNKS = 4
+
+# Everyday words for the wake grammar. With only "jarvis" in it, Vosk mapped any talk onto it (16 of 78 test phrases);
+# with these, 0 of 123, and still 36 of 36 phrases with "Jarvis" (.local/sereno-stt/wake_decoys.py).
+WAKE_DECOYS = (
+    "travis davis harvey jarabe javi javier garbí barbie marvin elvis chavales chaval jaleo jamás verás vas "
+    "ya la lo le las los el un una y que de no si sí es va vale pues bueno claro nada vamos más pero ahí "
+    "aquí así tío tía joder hostia verdad mira oye ver vez mal bien pasa parte casa cosa luego hasta "
+    "madre padre gordo hay hace hacer tengo tienes voy arriba abajo base partida juego jugar "
+    "barras hierro jardín cervezas cerveza servís sirve sales sabes vista visto carlos charlie "
+    "arma armas armario harías haría jarra jarras barco carbón carvajal gervasio servicio serbia "
+    "harto tarde carne darte jardines javis yavé llaves llave avis").split()
+
+# Words learnt from false alarms (what Whisper heard instead of the wake word); the oldest go first past this.
+LEARNED_DECOYS_MAX = 600
+
+
+# How the recognizer may spell "Jarvis" in Spanish: Jarvis, Yarvis, Harvis, Charvis, Carvis, Jarbis, Jervis...
+# Parakeet writes "Harvey" or "Harveys" more often than not, and "Arvis", "Sarvis" or "Farvis" when the "J" is clipped.
+JARVIS_LIKE = r"(?:(?:j|y|ll|h|ch|sh|g|dj|c|k)[aáeé]r{0,2}[vb][ií]e?s?|[hj]arveys?|\w?[aáeé]r{1,2}[vb][ií]e?s?)"
 
 
 def wake_pattern(wake_word):
@@ -249,7 +306,7 @@ class Listener:
 
     def __init__(self, model_dir, on_wake, on_command, on_idle, wake_word="jarvis", enabled=lambda: True, debug_wav=None,
                  transcribe=None, wake_enabled=lambda: True, mic=lambda: None, on_reject=lambda text: None,
-                 before_wake=None, vad=None, speaking=lambda: False, on_barge=lambda: None):
+                 before_wake=None, vad=None, speaking=lambda: False, on_barge=lambda: None, decoys_file=None):
         self.model_dir, self.wake_word, self.debug_wav, self.audio = model_dir, wake_word, debug_wav, []
         # speaking() is only true when Jarvis can't hear himself (headset): then talking over him cuts him off.
         self.vad, self.speaking, self.on_barge, self.replay = vad, speaking, on_barge, b""
@@ -257,17 +314,22 @@ class Listener:
         self.on_reject, self.wake_audio, self.wake_re = on_reject, b"", wake_pattern(wake_word)
         # Orders that may come before the wake word ("Buenos días, Jarvis"); anything else ending in it is ignored.
         self.before_wake, self.pre_audio = re.compile(before_wake, re.I) if before_wake else None, b""
-        self.armed, self.followup, self.cancelled = None, False, False
-        self.early, self.room_db = None, -60.0
+        self.armed, self.followup, self.cancelled, self.eager = None, False, False, None
+        # Whether the last order began with the wake word: in a turn opened without it, that marks a new order.
+        self.woke = False
+        self.early, self.room_db, self.segments = None, -60.0, []
+        self.decoys_file = decoys_file
+        self.learned = self._load_decoys()
         self.on_wake, self.on_command, self.on_idle, self.enabled = on_wake, on_command, on_idle, enabled
         self.status = "arrancando"
         threading.Thread(target=self._run, daemon=True).start()
 
-    def listen_now(self, delay=0.0, timeout=7.0, followup=False):
+    def listen_now(self, delay=0.0, timeout=7.0, followup=False, eager=None):
         """Captures a command without the wake word: a button press, or the next turn of a conversation once the
-        reply has been spoken (delay) so the microphone doesn't hear Jarvis himself."""
+        reply has been spoken (delay) so the microphone doesn't hear Jarvis himself.
+        eager(text): true for an order complete as heard so far; it then ends after EAGER_CHUNKS of no change."""
         self.cancelled = False
-        self.armed = (time.time() + delay, timeout, followup)
+        self.armed = (time.time() + delay, timeout, followup, eager)
 
     def cancel(self):
         self.armed, self.cancelled = None, True
@@ -282,7 +344,13 @@ class Listener:
             self.status = "falta el modelo de voz en %s" % self.model_dir
             return
         vosk.SetLogLevel(-1)
-        model = vosk.Model(self.model_dir)
+        try:
+            model = vosk.Model(self.model_dir)
+        except Exception as exc:
+            # A half-downloaded model used to kill this thread with the status stuck on "arrancando".
+            self.status = "el modelo de voz de %s está incompleto o dañado (%s): vuelve a descargarlo" % (
+                self.model_dir, exc)
+            return
         while True:
             if not self.enabled():
                 self.status = "apagado"
@@ -303,10 +371,10 @@ class Listener:
                     mic.close()
 
     def _wake_recognizer(self, vosk, model):
-        # Grammar mode reports conf ~1.0 for anything vaguely similar, so similar-sounding decoys have to absorb
-        # those words instead ("Travis" fired the wake word in tests).
-        decoys = [w for w in ("travis", "davis") if w != self.wake_word]
-        rec = vosk.KaldiRecognizer(model, RATE, json.dumps([self.wake_word] + decoys + ["[unk]"]))
+        # Grammar mode reports conf ~1.0 for anything vaguely similar, so decoys have to absorb those words instead
+        # ("Travis" fired the wake word in tests). ensure_ascii=False: Vosk reads "í" literally and drops the word.
+        decoys = [w for w in dict.fromkeys(WAKE_DECOYS + self.learned) if w != self.wake_word]
+        rec = vosk.KaldiRecognizer(model, RATE, json.dumps([self.wake_word] + decoys + ["[unk]"], ensure_ascii=False))
         rec.SetWords(True)
         return rec
 
@@ -314,18 +382,23 @@ class Listener:
         wake = self._wake_recognizer(vosk, model)
         fed = 0
         recent = collections.deque()  # (byte offset in the wake stream, chunk) for the last few seconds
-        cmd, cmd_until, voiced = None, 0.0, 0
+        cmd, cmd_until, voiced, paused = None, 0.0, 0, 0
+        seen, steady = "", 0
         while self.enabled():
             data = mic.read()
-            if cmd is not None and self.cancelled:
+            if self.cancelled:
+                # Cleared even with no order under way: a cancel() while idle (entering or leaving private mode)
+                # used to stay set and throw away the next "Jarvis, ..." as soon as it started.
                 self.cancelled = False
-                cmd, wake, fed = None, self._wake_recognizer(vosk, model), 0
-                recent.clear()
-                continue
+                if cmd is not None:
+                    cmd, wake, fed = None, self._wake_recognizer(vosk, model), 0
+                    recent.clear()
+                    continue
             if cmd is None:
                 armed = self.armed
                 if armed and time.time() >= armed[0]:
-                    self.armed, self.followup = None, armed[2]
+                    self.armed, self.followup, self.eager = None, armed[2], armed[3]
+                    seen, steady = "", 0
                     self.on_wake(armed[2])
                     cmd = self._command_recognizer(vosk, model)
                     cmd_until = time.time() + armed[1]
@@ -349,7 +422,7 @@ class Listener:
                     self.on_barge()
                     if self.armed:
                         # The conversation's next turn opens now, starting with what was already said over him.
-                        self.armed = (time.time(), self.armed[1], self.armed[2])
+                        self.armed = (time.time(),) + self.armed[1:]
                         self.replay = b"".join(chunk for _, chunk in list(recent)[-(BARGE_CHUNKS + 2):])
                         continue
                 if not wake.AcceptWaveform(data):
@@ -358,7 +431,7 @@ class Listener:
                 hit = next((w for w in words if w["word"] == self.wake_word), None)
                 if not hit:
                     continue
-                self.armed, self.followup = None, False
+                self.armed, self.followup, self.eager = None, False, None
                 self.on_wake(False)
                 cmd = self._command_recognizer(vosk, model)
                 cmd_until = time.time() + 7
@@ -367,7 +440,8 @@ class Listener:
                 start -= start % 2
                 # The wake word itself, so Whisper can check it later: Vosk's tiny grammar maps "la", "lo" or a
                 # streamer's voice to "jarvis" (about 1 in 4 orders in the log were never meant for Jarvis).
-                begin = int(max(0.0, hit.get("start", hit["end"]) - 0.3) * RATE * 2)
+                # 0.6 s ahead: Vosk's start is a little late and Parakeet drops a clipped "J" ("Arvis").
+                begin = int(max(0.0, hit.get("start", hit["end"]) - 0.6) * RATE * 2)
                 begin -= begin % 2
                 self.wake_audio = b"".join(chunk[max(0, begin - offset):start - offset] for offset, chunk in recent
                                            if offset + len(chunk) > begin and offset < start)
@@ -375,36 +449,70 @@ class Listener:
                     pre = max(0, begin - RATE * 2 * 3)
                     self.pre_audio = b"".join(chunk[max(0, pre - offset):begin - offset] for offset, chunk in recent
                                               if offset + len(chunk) > pre and offset < begin)
-                done = False
                 for offset, chunk in recent:
                     if offset + len(chunk) <= start:
                         continue
                     piece = chunk[max(0, start - offset):]
                     self._heard(piece)
-                    if cmd.AcceptWaveform(piece) and self._finish(cmd, final=False):
-                        done = True
-                        break
-                if done:
-                    cmd, wake, fed = None, self._wake_recognizer(vosk, model), 0
-                    recent.clear()
+                    if cmd.AcceptWaveform(piece):
+                        self._segment(json.loads(cmd.Result()))
+                paused = 0
                 continue
             self._heard(data)
-            finished = cmd.AcceptWaveform(data) and self._finish(cmd, final=False)
+            closed = cmd.AcceptWaveform(data)
+            partial = "" if closed else json.loads(cmd.PartialResult()).get("partial", "")
+            talking = bool(partial)
+            if closed:
+                self._segment(json.loads(cmd.Result()))
+                paused = 0
+            elif self.segments:
+                paused = 0 if talking else paused + 1
+            # A breath closes a stretch, not the order: "abre el navegador, ... y busca Dune 3" is one order.
+            finished = bool(self.segments) and paused >= ORDER_PAUSE_CHUNKS and self._finish(cmd, final=True)
+            if not finished and self.eager:
+                now = " ".join([alts[0] for alts in self.segments] + [partial]).strip()
+                steady = steady + 1 if now and now == seen else 0
+                seen = now
+                early = self.early.ready() if self.early else None
+                if (steady >= EAGER_CHUNKS and self.eager(now)) or (early and self.eager(early)):
+                    finished = self._finish(cmd, final=True)
             # Vosk only closes an utterance of pure silence after ~5 s; 1.2 s of nothing after "Jarvis" is enough.
-            if not finished and self.pre_audio and sum(map(len, self.audio)) >= RATE * 2 * 1.2 and not json.loads(
-                    cmd.PartialResult()).get("partial"):
+            if not finished and self.pre_audio and not self.segments and sum(map(len, self.audio)) >= RATE * 2 * 1.2 \
+                    and not talking:
                 finished = self._before_wake()
-            # Someone still mid-sentence at the deadline gets a few more seconds instead of being cut off.
-            if not finished and time.time() > cmd_until and not (
-                    time.time() < cmd_until + 8 and json.loads(cmd.PartialResult()).get("partial")):
+            # Someone still mid-sentence at the deadline gets more time instead of being cut off (long chained orders).
+            if not finished and time.time() > cmd_until and not (time.time() < cmd_until + 13 and talking):
                 self._finish(cmd, final=True)
                 finished = True
             if finished:
                 cmd, wake, fed = None, self._wake_recognizer(vosk, model), 0
                 recent.clear()
 
+    def _load_decoys(self):
+        try:
+            with open(self.decoys_file, encoding="utf-8") as f:
+                return list(json.load(f))
+        except (OSError, ValueError, TypeError):
+            return []
+
+    def _learn(self, heard):
+        """A false alarm's words become decoys; the wake recognizer is rebuilt after every order, so they count at once."""
+        if not self.decoys_file:
+            return
+        known = set(WAKE_DECOYS) | set(self.learned)
+        new = [w for w in dict.fromkeys(re.findall(r"[a-záéíóúüñ]{2,}", heard.lower()))
+               if w not in known and not self.wake_re.fullmatch(w)]
+        if not new:
+            return
+        self.learned = (self.learned + new)[-LEARNED_DECOYS_MAX:]
+        try:
+            with open(self.decoys_file, "w", encoding="utf-8") as f:
+                json.dump(self.learned, f, ensure_ascii=False)
+        except OSError:
+            pass
+
     def _command_recognizer(self, vosk, model):
-        self.audio, self.wake_audio, self.pre_audio = [], b"", b""
+        self.audio, self.wake_audio, self.pre_audio, self.segments = [], b"", b"", []
         self.early = Early(self.transcribe, self.room_db) if self.transcribe else None
         rec = vosk.KaldiRecognizer(model, RATE)
         # The small model often gets one word wrong; the caller picks the first alternative the assistant understands.
@@ -435,21 +543,32 @@ class Listener:
         self.on_command([before])
         return True
 
-    def _finish(self, rec, final):
-        result = json.loads(rec.FinalResult() if final else rec.Result())
-        texts = []
+    def _segment(self, result):
+        """One stretch of the order, closed by Vosk at a pause: its alternatives, most likely first."""
+        alts = []
         for alt in result.get("alternatives") or [result]:
             text = alt.get("text", "").strip()
-            if text.startswith(self.wake_word):
+            if not self.segments and text.startswith(self.wake_word):
                 text = text[len(self.wake_word):].strip()
-            if text and text not in texts:
-                texts.append(text)
+            if text and text not in alts:
+                alts.append(text)
+        if alts:
+            self.segments.append(alts)
+
+    def _finish(self, rec, final):
+        self._segment(json.loads(rec.FinalResult() if final else rec.Result()))
+        head = " ".join(alts[0] for alts in self.segments[:-1])
+        texts = [(head + " " + alt).strip() for alt in self.segments[-1]] if self.segments else []
+        self.segments = []
         if not texts:
             if final:
-                self._save_audio()
+                # An empty follow-up turn (the move window) would overwrite the last real order's recording.
+                if not self.followup:
+                    self._save_audio()
                 self.on_idle(self.followup)
             return final
         self._save_audio()
+        self.woke = bool(self.wake_audio)
         if self.transcribe:
             try:
                 better = (self.early and self.early.take()) or self.transcribe(self.wake_audio + b"".join(self.audio))
@@ -467,9 +586,11 @@ class Listener:
                     # Whisper heard the whole thing and no wake word in it; an empty transcription (Whisper not loaded
                     # yet, or only noise) can't tell, so that case keeps trusting Vosk.
                     self.on_reject(better)
+                    self._learn(better)
                     self.on_idle(True)
                     return True
                 better = better[said.end():]
+            self.woke = bool(self.wake_audio) or bool(re.match(r"^\W*(%s)" % self.wake_re.pattern, better, re.I))
             better = re.sub(r"^\W*(%s)?\W*" % self.wake_re.pattern, "", better, flags=re.I).strip()
             if better and better not in texts:
                 texts.insert(0, better)

@@ -7,6 +7,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import jarvis  # noqa: E402
+import aislado  # noqa: E402,F401  (before server: keeps the tests out of the real data/)
 import server  # noqa: E402
 
 
@@ -107,6 +108,7 @@ class BargeServerTest(unittest.TestCase):
         server.output_devices = lambda: [{"label": "Altavoces", "default": False}, {"label": label, "default": True}]
 
     def test_headset_or_speakers(self):
+        server.CONFIG["cortar_hablando"] = "auto"
         for label, can in (("HyperX Cloud Stinger Core", True), ("Auriculares (Realtek)", True),
                            ("LG FHD", False), ("Altavoces (Realtek)", False)):
             with self.subTest(label):
@@ -166,6 +168,13 @@ class AppOrWebTest(unittest.TestCase):
         self.assertEqual(opened, ["shell:AppsFolder\\5319275A.WhatsApp!App"])
         self.assertEqual(reply, "Abriendo WhatsApp.")
 
+    def test_a_site_address_opens_its_app_when_installed(self):
+        # "Abre WhatsApp de escritorio" reached here as "web.whatsapp.com" and opened the browser.
+        _, opened = self.run_intent({"do": "web", "site": "web.whatsapp.com"}, {"WhatsApp": "5319275A.WhatsApp!App"})
+        self.assertEqual(opened, ["shell:AppsFolder\\5319275A.WhatsApp!App"])
+        _, opened = self.run_intent({"do": "web", "site": "marca.com"}, {"WhatsApp": "5319275A.WhatsApp!App"})
+        self.assertEqual(opened, ["https://marca.com"])
+
     def test_a_site_opens_in_the_browser_without_its_app(self):
         _, opened = self.run_intent({"do": "web", "site": "WhatsApp"}, {})
         self.assertEqual(opened, ["https://web.whatsapp.com"])
@@ -186,3 +195,69 @@ class HushTest(unittest.TestCase):
         self.assertEqual(server.execute({"do": "hush"})["reply"], "")
         self.assertIsNone(server.PENDING["intent"])
         self.assertEqual(server.confirm_pending(), "No hay nada pendiente de confirmar.")
+
+
+class FollowupTest(unittest.TestCase):
+    """Listening without the wake word after a reply sent friends' chat to the brain as orders ("madre mía chico")."""
+
+    def setUp(self):
+        self.voice = server.Voice()
+        self.voice._log = lambda line: None
+        self.voice.say = lambda text: {}
+        self.opened = []
+        self.voice.listener = type("L", (), {"listen_now": lambda s, *a, **k: self.opened.append(a)})()
+        self.voice.conv_until = time.time() + 30
+        self.old_ask = server.ask
+
+    def tearDown(self):
+        server.ask = self.old_ask
+
+    def reply(self, result):
+        server.ask = lambda text, **kw: result
+        self.voice._command(["lo que sea"])
+        return self.opened
+
+    def test_a_plain_reply_needs_the_wake_word_again(self):
+        self.assertEqual(self.reply({"reply": "He bajado el volumen al 20%."}), [])
+
+    def test_a_question_waits_for_the_answer(self):
+        self.assertEqual(len(self.reply({"reply": "¿A quién se lo mando?"})), 1)
+
+    def test_a_confirmation_waits_for_the_answer(self):
+        self.assertEqual(len(self.reply({"reply": "Voy a apagar el PC. Dime sí para hacerlo.", "confirm": "t"})), 1)
+
+    def test_talking_over_him_does_not_cut_by_default(self):
+        self.voice.headset, self.voice.speak_until = True, time.time() + 5
+        old = dict(server.CONFIG)
+        server.CONFIG.pop("cortar_hablando", None)
+        server.CONFIG["pc_voice"] = True
+        try:
+            self.assertFalse(self.voice._can_be_cut())
+        finally:
+            server.CONFIG.clear()
+            server.CONFIG.update(old)
+
+
+class TranscribeTest(unittest.TestCase):
+    """Parakeet transcribes; what it wrote for an installed name is fixed before the brain sees it."""
+
+    def setUp(self):
+        import tempfile
+        import nombres
+        self.dir = tempfile.TemporaryDirectory()
+        self.voice = server.Voice()
+        self.voice.names = nombres.Names(os.path.join(self.dir.name, "nombres.json"))
+        self.voice.names.add("Wallpaper Engine", ["white paper en cine"])
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def test_parakeet_text_comes_corrected(self):
+        self.voice.stt = type("P", (), {"model": object(), "status": "listo",
+                                        "__call__": lambda s, pcm: "Abre white paper en cine."})()
+        self.assertEqual(self.voice._transcribe(b"\0\0"), "Abre Wallpaper Engine.")
+
+    def test_without_parakeet_whisper_takes_over(self):
+        self.voice.stt = type("P", (), {"model": None, "status": "no disponible: falta onnx_asr"})()
+        self.voice.whisper = lambda pcm, prompt: "abre white paper en cine"
+        self.assertEqual(self.voice._transcribe(b"\0\0"), "abre Wallpaper Engine")

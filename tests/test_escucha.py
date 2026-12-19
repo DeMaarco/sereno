@@ -89,7 +89,8 @@ class WakeCheckTest(unittest.TestCase):
 
     def test_wake_spellings(self):
         match = jarvis.wake_pattern("jarvis").search
-        for word in ("Jarvis", "jarvis", "Yarvis", "Harvis", "Charvis", "Jarbis", "Jervis", "Járvis", "Harvies", "Jarvies", "Carvis", "Karvis"):
+        for word in ("Jarvis", "jarvis", "Yarvis", "Harvis", "Charvis", "Jarbis", "Jervis", "Járvis", "Harvies", "Jarvies", "Carvis", "Karvis",
+                     "Harvey", "Harveys", "Arvis", "Sarvis", "Farvis"):  # Parakeet's spellings
             self.assertTrue(match("oye %s pon" % word), word)
         for text in ("la", "Travis", "Davis", "harvest", "jardín", "chaval", "cervezas", "carbón", "Kevin"):
             self.assertFalse(match(text), text)
@@ -306,3 +307,98 @@ class EarlyTest(unittest.TestCase):
         early = jarvis.Early(self.transcribe, room_db=-42)
         self.feed(early, tone(-15, 10), tone(-42, 10))
         self.assertEqual(early.take(), "pon música")
+
+
+class DecoyTest(unittest.TestCase):
+    """With only "jarvis" in its grammar Vosk mapped everyday talk onto it; common words now absorb that talk."""
+
+    def test_wake_grammar_carries_everyday_words(self):
+        listener = jarvis.Listener(os.devnull, lambda f: None, lambda t: None, lambda f: None)
+        grammar = listener._wake_recognizer(types.SimpleNamespace(KaldiRecognizer=FakeRecognizer), None).grammar
+        words = json.loads(grammar)
+        self.assertEqual(words[0], "jarvis")
+        self.assertIn("jardín", grammar)  # Vosk takes "í" literally and drops the word
+        self.assertGreater(len(words), 100)
+        self.assertNotIn("jarvis", words[1:])
+
+
+class SegmentRecognizer(FakeRecognizer):
+    """The order recognizer closes a stretch at each b"ENDS"; b"TALK" is speech still going on."""
+    texts = iter(["abre el navegador", "y busca dune tres"])
+
+    def AcceptWaveform(self, data):
+        if self.grammar is not None:
+            return data == b"JARVIS"
+        self.partial = data == b"TALK"
+        return data == b"ENDS"
+
+    def Result(self):
+        if self.grammar is not None:
+            return json.dumps({"result": [{"word": "jarvis", "end": 0.0}]})
+        return json.dumps({"text": next(self.texts)})
+
+    def FinalResult(self):
+        return json.dumps({"text": ""})
+
+    def PartialResult(self):
+        return json.dumps({"partial": "algo" if getattr(self, "partial", False) else ""})
+
+
+class PauseTest(unittest.TestCase):
+    """A short breath in the middle of an order used to end it: the rest ("y busca Dune 3...") was lost."""
+
+    def test_order_goes_on_after_a_pause(self):
+        commands = []
+        listener = jarvis.Listener(os.devnull, lambda f: None, commands.append, lambda f: None)
+        SegmentRecognizer.texts = iter(["abre el navegador", "y busca dune tres"])
+        chunks = [b"JARVIS", b"TALK", b"ENDS", b"\0\0", b"\0\0", b"TALK", b"TALK", b"ENDS"] + [b"\0\0"] * 12
+        mic = FakeMic(chunks)
+        reads = iter(range(len(chunks)))
+        listener.enabled = lambda: next(reads, None) is not None
+        listener._loop(types.SimpleNamespace(KaldiRecognizer=SegmentRecognizer), None, mic)
+        self.assertEqual(commands, [["abre el navegador y busca dune tres"]])
+
+
+class LearnedDecoyTest(unittest.TestCase):
+    """What Whisper heard on a false alarm becomes decoys, so the room's own talk stops firing the wake word."""
+
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.dir.name, "senuelos.json")
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def listener(self, whisper_text):
+        listener = jarvis.Listener(os.devnull, lambda f: None, lambda t: None, lambda f: None,
+                                   transcribe=lambda pcm: whisper_text, decoys_file=self.path)
+        listener.audio, listener.wake_audio = [b"ORDER"], b"WAKE"
+        return listener
+
+    def grammar(self, listener):
+        return json.loads(listener._wake_recognizer(types.SimpleNamespace(KaldiRecognizer=FakeRecognizer), None).grammar)
+
+    def test_a_false_alarm_teaches_its_words(self):
+        listener = self.listener("Pásame el Zarcillo, no, el otro.")
+        listener._finish(FakeResult("pon musica"), final=False)
+        listener._learn("dile a Harvis y a Yarvis")  # anything like the wake word must never become a decoy
+        words = self.grammar(listener)
+        self.assertIn("zarcillo", words)
+        self.assertIn("pásame", words)
+        self.assertIn("dile", words)
+        self.assertNotIn("harvis", words)
+        self.assertNotIn("yarvis", words)
+        self.assertEqual(words.count("jarvis"), 1)
+        # Kept for the next start.
+        self.assertIn("zarcillo", self.grammar(self.listener("")))
+
+    def test_a_real_order_teaches_nothing(self):
+        listener = self.listener("Jarvis, pon la música.")
+        listener._finish(FakeResult("pon musica"), final=False)
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_the_list_is_capped(self):
+        listener = self.listener(" ".join("palabra%s" % chr(97 + i % 26) * (1 + i // 26) for i in range(900)))
+        listener._finish(FakeResult("pon musica"), final=False)
+        self.assertLessEqual(len(json.load(open(self.path, encoding="utf-8"))), jarvis.LEARNED_DECOYS_MAX)

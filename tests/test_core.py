@@ -1,6 +1,8 @@
+import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -171,8 +173,8 @@ class LocalSchemaTest(unittest.TestCase):
         import json
         from unittest import mock
         schema = cerebro.build_schema_local({})
-        reply = {"message": {"content": json.dumps({"acciones": [{"herramienta": "volumen_general", "cambio": -10}],
-                                                    "respuesta": "Bajo."})}}
+        reply = {"choices": [{"message": {"content": json.dumps(
+            {"acciones": [{"herramienta": "volumen_general", "cambio": -10}], "respuesta": "Bajo."})}}]}
         brain = cerebro.Brain("m", lambda i: "", lambda i: None, lambda: "", lambda *_: None, ".", local_model="q")
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(reply).encode())):
             action = brain._call_local("s", schema, "p")["structured_output"]["acciones"][0]
@@ -210,8 +212,37 @@ class RoutingTest(unittest.TestCase):
     def test_warm_up_only_when_the_gpu_is_free(self):
         self.assertFalse(self.brain(None, gpu_free=False).warm())
         b = self.brain(None)
-        b.ollama = "http://127.0.0.1:9"  # closed port: the load fails quietly in its thread
+        b.llm = "http://127.0.0.1:9/v1"  # closed port: the load fails quietly in its thread
         self.assertTrue(b.warm())
+
+    def test_gaming_wake_prestarts_claude_and_the_order_reuses_it(self):
+        from unittest import mock
+        b = cerebro.Brain("m", lambda i: "", lambda i: None, lambda: "", lambda *_: None, ".",
+                          local_model="qwen", use_local=lambda: False)
+        result = {"type": "result", "structured_output": {"acciones": [], "respuesta": "56"}}
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        proc.communicate.return_value = ('{"type":"system"}\n' + json.dumps(result) + "\n", "")
+        with mock.patch("subprocess.Popen", return_value=proc) as popen:
+            self.assertTrue(b.warm(lambda: {}))
+            for _ in range(50):
+                if b.pre:
+                    break
+                time.sleep(0.02)
+            data = b._call(cerebro.build_system({}), cerebro.build_schema({}), "siete por ocho")
+        self.assertEqual(popen.call_count, 1)
+        self.assertEqual(data["structured_output"]["respuesta"], "56")
+        self.assertIn('"content": "siete por ocho"', proc.communicate.call_args[0][0])
+        self.assertIsNone(b.pre)
+
+    def test_unused_prestart_is_killed_and_never_reused(self):
+        from unittest import mock
+        b = cerebro.Brain("m", lambda i: "", lambda i: None, lambda: "", lambda *_: None, ".")
+        old = mock.Mock()
+        b.pre = ((cerebro.build_system({}), json.dumps(cerebro.build_schema({}))), old, time.time())
+        b._expire(old)
+        old.kill.assert_called_once()
+        self.assertIsNone(b.pre)
 
     def test_spoken_data_replaces_model_guess(self):
         b = self.brain(None)
@@ -220,6 +251,16 @@ class RoutingTest(unittest.TestCase):
         b.run_intent = lambda i: "CPU al 3 por ciento."
         self.assertEqual(b.ask("cómo va el pc", {}, "lunes")["reply"], "CPU al 3 por ciento.")
 
+
+    def test_other_readings_reach_the_brain(self):
+        # Whisper wrote "Ozynes y Rayo" where Vosk had heard "o cine serrallo": the brain only saw Whisper's.
+        b, prompts = self.brain(None), []
+        b._think = lambda ctx, p: (prompts.append(p) or {"structured_output": {"acciones": [], "respuesta": "Vale."}},
+                                   "local")
+        b.ask("entra en la página de Ozynes y Rayo", {}, "lunes", alts=["entra en la página de o cine serrallo"])
+        self.assertIn("o cine serrallo", prompts[0])
+        b.ask("sube el volumen", {}, "lunes")
+        self.assertNotIn("Otras lecturas", prompts[1])
 
 class SituationTest(unittest.TestCase):
     def test_the_window_in_front_is_in_the_context(self):
