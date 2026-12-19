@@ -35,5 +35,5 @@ results["ram_pct"] = round(state["ram_used"] / state["ram_total"] * 100)
 results["disk_pct"] = round(state["disk_used"] / state["disk_total"] * 100)
 results["n_acciones"] = len(json.loads(call("GET", "/api/actions", headers=auth)[1]))
 results["accion_inexistente"] = call("POST", "/api/action", "id=noexiste", dict(auth, **{"X-Panel": "1"}))[0]
-results["path_traversal"] = call("GET", "/../server.py")[0]
+results["path_traversal"] = call("GET", "/../../app.py")[0]
 print(json.dumps(results, ensure_ascii=False))

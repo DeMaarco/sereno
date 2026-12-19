@@ -10,9 +10,9 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-import cerebro  # noqa: E402
-import pantalla  # noqa: E402
-from server import type_text  # noqa: E402
+from sereno.asistente import cerebro  # noqa: E402
+from sereno.windows import pantalla  # noqa: E402
+from sereno.windows.teclado import type_text  # noqa: E402
 
 model, app, goals = sys.argv[1], sys.argv[2], sys.argv[3:]
 brain = cerebro.Brain("claude-haiku-5-5", None, None, None, print, "./data/claude-cwd", local_model="qwen3.5:9b")

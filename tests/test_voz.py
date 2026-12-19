@@ -6,44 +6,51 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import jarvis  # noqa: E402
+from sereno.voz import escucha  # noqa: E402
+from sereno.voz import habla  # noqa: E402
 import aislado  # noqa: E402,F401  (before server: keeps the tests out of the real data/)
-import server  # noqa: E402
+from sereno import acciones  # noqa: E402
+from sereno import app  # noqa: E402
+from sereno.acciones import confirmar  # noqa: E402
+from sereno.asistente import ordenes  # noqa: E402
+from sereno.voz import puente  # noqa: E402
+from sereno.windows import archivos  # noqa: E402
+from sereno.windows import audio  # noqa: E402
 
 
 class SentencesTest(unittest.TestCase):
     def test_splits_at_sentence_ends_only(self):
-        self.assertEqual(jarvis.sentences("Buenos días. Hoy tienes dentista a las 17:30. ¿Te lo recuerdo?  Vale…  Hecho"),
+        self.assertEqual(habla.sentences("Buenos días. Hoy tienes dentista a las 17:30. ¿Te lo recuerdo?  Vale…  Hecho"),
                          ["Buenos días.", "Hoy tienes dentista a las 17:30.", "¿Te lo recuerdo?", "Vale…", "Hecho"])
-        self.assertEqual(jarvis.sentences("Volumen al 70%."), ["Volumen al 70%."])
-        self.assertEqual(jarvis.sentences("  "), [])
+        self.assertEqual(habla.sentences("Volumen al 70%."), ["Volumen al 70%."])
+        self.assertEqual(habla.sentences("  "), [])
 
     def test_long_sentences_split_at_commas(self):
         # Kokoro makes ~55 characters/s and reads ~16: a long second sentence left 1.4 s of silence after a short first.
         long = ("Hoy tienes dentista a las cinco de la tarde y dos correos importantes, uno de una empresa que te ha "
                 "contestado sobre la oferta, y otro del banco.")
-        parts = jarvis.sentences("Buenos días. " + long)
+        parts = habla.sentences("Buenos días. " + long)
         self.assertEqual(parts[0], "Buenos días.")
         self.assertEqual(" ".join(parts[1:]), long)
         self.assertTrue(all(len(p) <= 80 for p in parts), parts)
-        self.assertEqual(jarvis.sentences("Vale, hecho."), ["Vale, hecho."])
+        self.assertEqual(habla.sentences("Vale, hecho."), ["Vale, hecho."])
 
 
 class StreamTest(unittest.TestCase):
     """The PC voice starts on the first sentence while the rest is still being made."""
 
     def setUp(self):
-        self.voice = server.Voice()
+        self.voice = puente.Voice()
         self.made, self.played = [], []
         self.voice.speaker = self.fake_kokoro
         self.voice._play = lambda wav: self.played.append(wav.decode())
         self.voice._log = lambda line: None
-        self.old = dict(server.CONFIG)
-        server.CONFIG["pc_voice"] = True
+        self.old = dict(app.CONFIG)
+        app.CONFIG["pc_voice"] = True
 
     def tearDown(self):
-        server.CONFIG.clear()
-        server.CONFIG.update(self.old)
+        app.CONFIG.clear()
+        app.CONFIG.update(self.old)
 
     def fake_kokoro(self, text):
         self.made.append(text)
@@ -77,7 +84,7 @@ class StreamTest(unittest.TestCase):
         self.assertEqual(self.played, ["Uno.", "Otra."])
 
     def test_without_pc_voice_the_phone_gets_the_whole_clip(self):
-        server.CONFIG["pc_voice"] = False
+        app.CONFIG["pc_voice"] = False
         out = self.voice.say("Uno. Dos.")
         self.assertEqual(self.made, ["Uno. Dos."])
         self.assertEqual(self.played, [])
@@ -92,23 +99,23 @@ class BargeServerTest(unittest.TestCase):
     """Talking over Jarvis only cuts him when he can't hear himself: PC voice on a headset, or forced in the config."""
 
     def setUp(self):
-        self.voice = server.Voice()
+        self.voice = puente.Voice()
         self.voice._log = lambda line: None
-        self.old = dict(server.CONFIG)
-        self.old_devices = server.output_devices
-        server.CONFIG.update(pc_voice=True)
-        server.CONFIG.pop("cortar_hablando", None)
+        self.old = dict(app.CONFIG)
+        self.old_devices = audio.output_devices
+        app.CONFIG.update(pc_voice=True)
+        app.CONFIG.pop("cortar_hablando", None)
 
     def tearDown(self):
-        server.CONFIG.clear()
-        server.CONFIG.update(self.old)
-        server.output_devices = self.old_devices
+        app.CONFIG.clear()
+        app.CONFIG.update(self.old)
+        audio.output_devices = self.old_devices
 
     def output(self, label):
-        server.output_devices = lambda: [{"label": "Altavoces", "default": False}, {"label": label, "default": True}]
+        audio.output_devices = lambda: [{"label": "Altavoces", "default": False}, {"label": label, "default": True}]
 
     def test_headset_or_speakers(self):
-        server.CONFIG["cortar_hablando"] = "auto"
+        app.CONFIG["cortar_hablando"] = "auto"
         for label, can in (("HyperX Cloud Stinger Core", True), ("Auriculares (Realtek)", True),
                            ("LG FHD", False), ("Altavoces (Realtek)", False)):
             with self.subTest(label):
@@ -121,21 +128,21 @@ class BargeServerTest(unittest.TestCase):
         self.output("LG FHD")
         self.voice.headset = self.voice._headset()
         self.voice.speak_until = time.time() + 5
-        server.CONFIG["cortar_hablando"] = True
+        app.CONFIG["cortar_hablando"] = True
         self.assertTrue(self.voice._can_be_cut())
-        server.CONFIG["cortar_hablando"] = False
+        app.CONFIG["cortar_hablando"] = False
         self.voice.headset = True
         self.assertFalse(self.voice._can_be_cut())
-        server.CONFIG.pop("cortar_hablando")
+        app.CONFIG.pop("cortar_hablando")
         self.voice.speak_until = 0
         self.assertFalse(self.voice._can_be_cut())
         self.voice.speak_until = time.time() + 5
-        server.CONFIG["pc_voice"] = False  # the phone speaks, and the room's microphone may hear it
+        app.CONFIG["pc_voice"] = False  # the phone speaks, and the room's microphone may hear it
         self.assertFalse(self.voice._can_be_cut())
 
     def test_barge_hushes(self):
         self.voice.speak_until, hush = time.time() + 5, self.voice.hush
-        server.CONFIG["pc_voice"] = False  # no winsound in the test
+        app.CONFIG["pc_voice"] = False  # no winsound in the test
         self.voice._barge()
         self.assertEqual(self.voice.hush, hush + 1)
         self.assertEqual(self.voice.speak_until, 0.0)
@@ -147,9 +154,9 @@ class VoiceModelTest(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as root:
             open(os.path.join(root, "kokoro-v1.0.onnx"), "w").close()
-            self.assertEqual(os.path.basename(jarvis.voice_model(root)), "kokoro-v1.0.onnx")
+            self.assertEqual(os.path.basename(habla.voice_model(root)), "kokoro-v1.0.onnx")
             open(os.path.join(root, "kokoro-v1.0.int8.onnx"), "w").close()
-            self.assertEqual(os.path.basename(jarvis.voice_model(root)), "kokoro-v1.0.int8.onnx")
+            self.assertEqual(os.path.basename(habla.voice_model(root)), "kokoro-v1.0.int8.onnx")
 
 
 class AppOrWebTest(unittest.TestCase):
@@ -158,9 +165,9 @@ class AppOrWebTest(unittest.TestCase):
     def run_intent(self, intent, programs):
         from unittest import mock
         opened = []
-        with mock.patch.object(server.archivos, "start_menu_programs", return_value=programs), \
-                mock.patch.object(server.os, "startfile", side_effect=opened.append):
-            reply = server.execute(intent)["reply"]
+        with mock.patch.object(archivos, "start_menu_programs", return_value=programs), \
+                mock.patch.object(os, "startfile", side_effect=opened.append):
+            reply = acciones.ejecutar(intent)["reply"]
         return reply, opened
 
     def test_a_site_opens_its_app_when_installed(self):
@@ -191,29 +198,29 @@ class AppOrWebTest(unittest.TestCase):
 
 class HushTest(unittest.TestCase):
     def test_hush_drops_the_pending_confirmation_and_says_nothing(self):
-        server.PENDING.update(token="t", intent={"do": "shutdown_in", "seconds": 1800}, until=time.time() + 60)
-        self.assertEqual(server.execute({"do": "hush"})["reply"], "")
-        self.assertIsNone(server.PENDING["intent"])
-        self.assertEqual(server.confirm_pending(), "No hay nada pendiente de confirmar.")
+        confirmar.PENDING.update(token="t", intent={"do": "shutdown_in", "seconds": 1800}, until=time.time() + 60)
+        self.assertEqual(acciones.ejecutar({"do": "hush"})["reply"], "")
+        self.assertIsNone(confirmar.PENDING["intent"])
+        self.assertEqual(confirmar.confirm_pending(), "No hay nada pendiente de confirmar.")
 
 
 class FollowupTest(unittest.TestCase):
     """Listening without the wake word after a reply sent friends' chat to the brain as orders ("madre mía chico")."""
 
     def setUp(self):
-        self.voice = server.Voice()
+        self.voice = puente.Voice()
         self.voice._log = lambda line: None
         self.voice.say = lambda text: {}
         self.opened = []
         self.voice.listener = type("L", (), {"listen_now": lambda s, *a, **k: self.opened.append(a)})()
         self.voice.conv_until = time.time() + 30
-        self.old_ask = server.ask
+        self.old_ask = ordenes.ask
 
     def tearDown(self):
-        server.ask = self.old_ask
+        ordenes.ask = self.old_ask
 
     def reply(self, result):
-        server.ask = lambda text, **kw: result
+        ordenes.ask = lambda text, **kw: result
         self.voice._command(["lo que sea"])
         return self.opened
 
@@ -228,14 +235,14 @@ class FollowupTest(unittest.TestCase):
 
     def test_talking_over_him_does_not_cut_by_default(self):
         self.voice.headset, self.voice.speak_until = True, time.time() + 5
-        old = dict(server.CONFIG)
-        server.CONFIG.pop("cortar_hablando", None)
-        server.CONFIG["pc_voice"] = True
+        old = dict(app.CONFIG)
+        app.CONFIG.pop("cortar_hablando", None)
+        app.CONFIG["pc_voice"] = True
         try:
             self.assertFalse(self.voice._can_be_cut())
         finally:
-            server.CONFIG.clear()
-            server.CONFIG.update(old)
+            app.CONFIG.clear()
+            app.CONFIG.update(old)
 
 
 class TranscribeTest(unittest.TestCase):
@@ -243,9 +250,9 @@ class TranscribeTest(unittest.TestCase):
 
     def setUp(self):
         import tempfile
-        import nombres
+        from sereno.asistente import nombres
         self.dir = tempfile.TemporaryDirectory()
-        self.voice = server.Voice()
+        self.voice = puente.Voice()
         self.voice.names = nombres.Names(os.path.join(self.dir.name, "nombres.json"))
         self.voice.names.add("Wallpaper Engine", ["white paper en cine"])
 

@@ -4,8 +4,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import asistente  # noqa: E402
-import cerebro  # noqa: E402
+from sereno.asistente import reglas  # noqa: E402
+from sereno.asistente import cerebro  # noqa: E402
 
 VOL = "volumen_general"
 
@@ -37,10 +37,10 @@ class LabFindingsTest(unittest.TestCase):
 
     def test_rules_take_the_everyday_ways(self):
         for text in ("sube un poco el volumen", "baja el volumen un poco", "sube un poco más el volumen"):
-            self.assertEqual(asistente.quick(text, {})["do"], "volume", text)
+            self.assertEqual(reglas.quick(text, {})["do"], "volume", text)
         for text in ("adelanta el tema de ahora", "pasa este tema", "siguiente tema", "salta el tema",
                      "Venga, adelanta el tema de ahora."):
-            intent = asistente.quick(text, {})
+            intent = reglas.quick(text, {})
             self.assertEqual((intent or {}).get("id"), "next", text)
 
 

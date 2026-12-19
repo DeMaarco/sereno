@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import recordatorios  # noqa: E402
+from sereno.servicios import recordatorios  # noqa: E402
 
 
 class RemindersTest(unittest.TestCase):

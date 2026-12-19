@@ -2,7 +2,7 @@ import os
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import sys, time
 sys.path.insert(0, ROOT)
-import cerebro
+from sereno.asistente import cerebro
 ran = []
 logs = []
 b = cerebro.Brain("claude-haiku-5-5", lambda i: (ran.append(i), "ok")[1], lambda i: None, lambda: "", logs.append,

@@ -2,10 +2,11 @@ import os
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import sys, time
 sys.path.insert(0, ROOT)
-import asistente, cerebro
+from sereno.asistente import reglas
+from sereno.asistente import cerebro
 ctx = {"actions": [{"id": "cancelshutdown", "label": "Cancelar apagado"}, {"id": "sleep", "label": "Suspender"}]}
 for t in ["buenas noches", "me voy a dormir", "suspende el pc"]:
-    print("reglas:", t, "->", asistente.interpret(t, ctx).get("do"), asistente.interpret(t, ctx).get("id", ""))
+    print("reglas:", t, "->", reglas.interpret(t, ctx).get("do"), reglas.interpret(t, ctx).get("id", ""))
 ran, logs = [], []
 def park(i): return "TOKEN" if i.get("do") == "shutdown_in" else None
 b = cerebro.Brain("claude-haiku-5-5", lambda i: (ran.append(i), "")[1], park, lambda: "Apagado programado.", logs.append,

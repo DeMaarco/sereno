@@ -6,16 +6,16 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import asistente  # noqa: E402
-import cerebro  # noqa: E402
-import ventanas  # noqa: E402
+from sereno.asistente import reglas  # noqa: E402
+from sereno.asistente import cerebro  # noqa: E402
+from sereno.windows import ventanas  # noqa: E402
 
 EVENING = datetime.datetime(2026, 12, 7, 18, 0)
 
 
 class ClockTest(unittest.TestCase):
     def secs(self, text, now=EVENING):
-        return asistente.clock_seconds(asistente.numbers_to_digits(asistente.norm(text)), now)
+        return reglas.clock_seconds(reglas.numbers_to_digits(reglas.norm(text)), now)
 
     def test_next_occurrence_without_period(self):
         self.assertEqual(self.secs("alarma a las siete"), 3600)  # 19:00, not tomorrow at 7
@@ -30,11 +30,11 @@ class ClockTest(unittest.TestCase):
         self.assertEqual(self.secs("a las 12 de la noche"), 6 * 3600)
 
     def test_goodnight_only_when_said_to_jarvis(self):
-        self.assertEqual(asistente.interpret("me voy a dormir", {})["do"], "goodnight")
-        self.assertNotEqual((asistente.interpret("dile buenas noches a mi madre", {}) or {}).get("do"), "goodnight")
+        self.assertEqual(reglas.interpret("me voy a dormir", {})["do"], "goodnight")
+        self.assertNotEqual((reglas.interpret("dile buenas noches a mi madre", {}) or {}).get("do"), "goodnight")
 
     def test_rule_sets_an_alarm_with_its_text(self):
-        intent = asistente.interpret("pon una alarma a las 7 y media de la mañana para el gimnasio", {})
+        intent = reglas.interpret("pon una alarma a las 7 y media de la mañana para el gimnasio", {})
         self.assertEqual(intent["do"], "remind")
         self.assertEqual(intent["text"], "el gimnasio")
 
@@ -69,14 +69,14 @@ class YesTest(unittest.TestCase):
             self.assertFalse(cerebro.is_yes(said), said)
 
     def test_goodnight_asks_before_shutting_down(self):
-        self.assertIn("confirm", asistente.interpret("buenas noches", {}))
+        self.assertIn("confirm", reglas.interpret("buenas noches", {}))
 
 
 class PrivateModeTest(unittest.TestCase):
     def test_voice_can_enter_private_mode(self):
         for said in ("modo privado", "Jarvis, deja de escucharme", "no me escuches"):
-            self.assertEqual(asistente.interpret(said, {}), {"do": "private", "on": True}, said)
-        self.assertEqual(asistente.interpret("quita el modo privado", {}), {"do": "private", "on": False})
+            self.assertEqual(reglas.interpret(said, {}), {"do": "private", "on": True}, said)
+        self.assertEqual(reglas.interpret("quita el modo privado", {}), {"do": "private", "on": False})
         self.assertEqual(cerebro.to_intent("modo_privado", {"silenciar": True}, {}), {"do": "private", "on": True})
 
 
@@ -92,8 +92,8 @@ class WebTest(unittest.TestCase):
         self.assertTrue(ventanas.web_url("la web del Real Madrid").startswith("https://duckduckgo.com/?q=%21ducky"))
 
     def test_rules(self):
-        self.assertEqual(asistente.interpret("abre Netflix", {}), {"do": "web", "site": "netflix"})
-        self.assertEqual(asistente.interpret("ábreme marca.com", {})["site"], "marca.com")
+        self.assertEqual(reglas.interpret("abre Netflix", {}), {"do": "web", "site": "netflix"})
+        self.assertEqual(reglas.interpret("ábreme marca.com", {})["site"], "marca.com")
         self.assertEqual(cerebro.to_intent("abrir_web", {"consulta": "twitch.tv"}, {}), {"do": "web", "site": "twitch.tv"})
 
 
@@ -122,9 +122,9 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(ventanas.match_windows("", self.WINDOWS), [])
 
     def test_rules(self):
-        self.assertEqual(asistente.interpret("minimiza todo", {}), {"do": "window", "action": "minimizar_todo"})
-        self.assertEqual(asistente.interpret("cierra Chrome", {}), {"do": "window", "action": "cerrar", "name": "chrome"})
-        self.assertEqual(asistente.interpret("cierra el micro", {})["do"], "mic")
+        self.assertEqual(reglas.interpret("minimiza todo", {}), {"do": "window", "action": "minimizar_todo"})
+        self.assertEqual(reglas.interpret("cierra Chrome", {}), {"do": "window", "action": "cerrar", "name": "chrome"})
+        self.assertEqual(reglas.interpret("cierra el micro", {})["do"], "mic")
 
     def test_brain_tool(self):
         self.assertIn("ventana", cerebro.build_schema({})["properties"]["acciones"]["items"]["properties"]
@@ -160,7 +160,7 @@ class QuickTest(unittest.TestCase):
         }
         for text, (do, key, value) in cases.items():
             with self.subTest(text=text):
-                intent = asistente.quick(text, self.CTX)
+                intent = reglas.quick(text, self.CTX)
                 self.assertIsNotNone(intent)
                 self.assertEqual(intent["do"], do)
                 if key:
@@ -172,7 +172,7 @@ class QuickTest(unittest.TestCase):
                      "recuérdame en 10 minutos sacar la pizza", "silencia el micro de Discord", "pon el último vídeo de Ibai",
                      "apaga el pc", "qué hora es en Tokio"]:
             with self.subTest(text=text):
-                self.assertIsNone(asistente.quick(text, self.CTX))
+                self.assertIsNone(reglas.quick(text, self.CTX))
 
 
 class BrainNoteTest(unittest.TestCase):
@@ -193,11 +193,11 @@ class BareWordTest(unittest.TestCase):
     def test_a_word_inside_another_does_not_match(self):
         for text in ["qué", "que", "oque"]:
             with self.subTest(text=text):
-                self.assertIsNone(asistente.interpret(text, self.CTX).get("do"))
+                self.assertIsNone(reglas.interpret(text, self.CTX).get("do"))
 
     def test_the_start_of_a_word_still_matches(self):
-        self.assertEqual(asistente.interpret("abre la calcul", self.CTX).get("id"), "calc")
-        self.assertEqual(asistente.interpret("juega al path", self.CTX).get("appid"), "1")
+        self.assertEqual(reglas.interpret("abre la calcul", self.CTX).get("id"), "calc")
+        self.assertEqual(reglas.interpret("juega al path", self.CTX).get("appid"), "1")
 
 
 class SchemaTest(unittest.TestCase):
@@ -307,12 +307,12 @@ class StopWordTest(unittest.TestCase):
     def test_stop_orders_only_hush(self):
         for said in ("basta", "¡Basta ya, Jarvis!", "cállate", "calla", "cállate ya", "ya vale", "deja de hablar"):
             with self.subTest(said):
-                self.assertEqual(asistente.quick(said, {}), {"do": "hush"})
+                self.assertEqual(reglas.quick(said, {}), {"do": "hush"})
 
     def test_orders_with_more_still_go_on(self):
         for said in ("para la música", "pausa", "para el temporizador", "basta de música, pon noticias", "calla el micro"):
             with self.subTest(said):
-                self.assertNotEqual(asistente.quick(said, {}), {"do": "hush"})
+                self.assertNotEqual(reglas.quick(said, {}), {"do": "hush"})
 
     def test_a_stop_is_not_a_yes(self):
         for said in ("vale, para ya", "vale para", "basta", "cállate"):

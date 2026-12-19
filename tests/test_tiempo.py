@@ -4,8 +4,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import cerebro  # noqa: E402
-import tiempo  # noqa: E402
+from sereno.asistente import cerebro  # noqa: E402
+from sereno.servicios import tiempo  # noqa: E402
 
 DATA = {"current": {"temperature_2m": 6.9, "apparent_temperature": 3.4, "weather_code": 1, "wind_speed_10m": 6.5},
         "daily": {"temperature_2m_max": [14.2, 12.6], "temperature_2m_min": [2.1, 4.4],

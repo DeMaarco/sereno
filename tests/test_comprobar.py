@@ -6,9 +6,14 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import cerebro  # noqa: E402
-import pantalla  # noqa: E402
-import server  # noqa: E402
+from sereno.asistente import cerebro  # noqa: E402
+from sereno.windows import pantalla  # noqa: E402
+from sereno import acciones  # noqa: E402
+from sereno import app  # noqa: E402
+from sereno.acciones import en_pantalla  # noqa: E402
+from sereno.asistente import ordenes  # noqa: E402
+from sereno.voz import puente  # noqa: E402
+from sereno.windows import audio  # noqa: E402
 
 
 class NothingDoneTest(unittest.TestCase):
@@ -30,18 +35,18 @@ class NothingDoneTest(unittest.TestCase):
         self.assertFalse(result.get("nothing"))
 
     def test_voice_beeps_instead_of_saying_done(self):
-        voice = server.Voice()
+        voice = puente.Voice()
         voice._log = lambda line: None
         spoken, beeps = [], []
         voice.say = lambda text: spoken.append(text) or {}
         voice._beep = beeps.append
         voice.listener = type("L", (), {"listen_now": lambda s, *a, **k: None, "woke": True})()
-        old = server.ask
-        server.ask = lambda text, **kw: {"reply": "", "ok": True, "nothing": True}
+        old = ordenes.ask
+        ordenes.ask = lambda text, **kw: {"reply": "", "ok": True, "nothing": True}
         try:
             voice._command(["y hacia atrás"])
         finally:
-            server.ask = old
+            ordenes.ask = old
         self.assertEqual(spoken, [])
         self.assertEqual(beeps, ["miss"])
 
@@ -82,8 +87,8 @@ class AsksForDataTest(unittest.TestCase):
 class VolumeCheckTest(unittest.TestCase):
     def run_volume(self, level, after):
         stats = types.SimpleNamespace(audio={"volume": after}, refresh_audio=lambda: None)
-        with mock.patch.object(server, "set_volume"), mock.patch.object(server, "STATS", stats):
-            return server.execute({"do": "volume", "level": level, "say": "Volumen al %d%%." % level})["reply"]
+        with mock.patch.object(audio, "set_volume"), mock.patch.object(app, "STATS", stats):
+            return acciones.ejecutar({"do": "volume", "level": level, "say": "Volumen al %d%%." % level})["reply"]
 
     def test_says_so_when_the_volume_did_not_change(self):
         self.assertEqual(self.run_volume(20, 50), "He intentado ponerlo al 20%, pero sigue al 50%.")
@@ -95,7 +100,7 @@ class VolumeCheckTest(unittest.TestCase):
 class OpenedCheckTest(unittest.TestCase):
     def watch(self, name, titles_seq):
         said, seq = [], iter(titles_seq)
-        server.watch_opened(name, said.append, titles=lambda: next(seq, []), sleep=lambda s: None, tries=3)
+        en_pantalla.watch_opened(name, said.append, titles=lambda: next(seq, []), sleep=lambda s: None, tries=3)
         return said
 
     def test_quiet_when_the_window_shows_up(self):

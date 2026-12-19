@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import laboratorio  # noqa: E402
+from sereno.asistente import laboratorio  # noqa: E402
 
 
 class FakeBrain:
@@ -186,15 +186,18 @@ class LabVolumeTest(unittest.TestCase):
     def test_sets_checks_and_always_puts_it_back(self):
         import types
         from unittest import mock
-        import server
+        import aislado  # noqa: F401
+        from sereno import app
+        from sereno.voz import puente
+        from sereno.windows import audio
         state, sets = {"volume": 60}, []
 
         def set_volume(level):
             sets.append(level)
             state["volume"] = level
         stats = types.SimpleNamespace(audio=state, refresh_audio=lambda: None)
-        with mock.patch.object(server, "STATS", stats), mock.patch.object(server, "set_volume", set_volume):
-            self.assertTrue(server.lab_volume(35))
+        with mock.patch.object(app, "STATS", stats), mock.patch.object(audio, "set_volume", set_volume):
+            self.assertTrue(puente.lab_volume(35))
         self.assertEqual(sets, [35, 60])
         self.assertEqual(state["volume"], 60)
 

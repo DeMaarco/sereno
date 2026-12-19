@@ -5,7 +5,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import partida  # noqa: E402
+from sereno.servicios import partida  # noqa: E402
 
 T0 = 1_800_000_000  # fixed epoch so "today" is stable
 

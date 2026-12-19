@@ -4,7 +4,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import cerebro  # noqa: E402
+from sereno.asistente import cerebro  # noqa: E402
 
 
 class TokenLogTest(unittest.TestCase):

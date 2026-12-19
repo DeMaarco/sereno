@@ -6,7 +6,10 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import jarvis  # noqa: E402
+from sereno import rutas  # noqa: E402
+from sereno.voz import escucha  # noqa: E402
+from sereno.voz import transcripcion  # noqa: E402
+from sereno.voz import microfono  # noqa: E402
 
 
 class FakeRecognizer:
@@ -40,7 +43,7 @@ class FakeMic:
 class InterruptTest(unittest.TestCase):
     def test_wake_word_cuts_a_reply_being_spoken(self):
         woke = []
-        listener = jarvis.Listener(os.devnull, woke.append, lambda t: None, lambda f: None)
+        listener = escucha.Listener(os.devnull, woke.append, lambda t: None, lambda f: None)
         listener.listen_now(delay=60, timeout=6, followup=True)  # Jarvis is still talking for a minute
         mic = FakeMic([b"\0\0", b"JARVIS"])
         reads = iter(range(4))
@@ -63,7 +66,7 @@ class FakeResult:
 class WakeCheckTest(unittest.TestCase):
     def finish(self, whisper_text, vosk_text="pon musica", wake_audio=b"WAKE"):
         calls = {"command": [], "reject": [], "idle": []}
-        listener = jarvis.Listener(os.devnull, lambda f: None, calls["command"].append, calls["idle"].append,
+        listener = escucha.Listener(os.devnull, lambda f: None, calls["command"].append, calls["idle"].append,
                                    transcribe=lambda pcm: whisper_text, on_reject=calls["reject"].append)
         listener.audio, listener.wake_audio = [b"ORDER"], wake_audio
         listener._finish(FakeResult(vosk_text), final=False)
@@ -88,13 +91,13 @@ class WakeCheckTest(unittest.TestCase):
         self.assertEqual(followup["command"], [["pon la música", "pon musica"]])
 
     def test_wake_spellings(self):
-        match = jarvis.wake_pattern("jarvis").search
+        match = escucha.wake_pattern("jarvis").search
         for word in ("Jarvis", "jarvis", "Yarvis", "Harvis", "Charvis", "Jarbis", "Jervis", "Járvis", "Harvies", "Jarvies", "Carvis", "Karvis",
                      "Harvey", "Harveys", "Arvis", "Sarvis", "Farvis"):  # Parakeet's spellings
             self.assertTrue(match("oye %s pon" % word), word)
         for text in ("la", "Travis", "Davis", "harvest", "jardín", "chaval", "cervezas", "carbón", "Kevin"):
             self.assertFalse(match(text), text)
-        self.assertTrue(jarvis.wake_pattern("viernes").search("Viernes, pon música"))
+        self.assertTrue(escucha.wake_pattern("viernes").search("Viernes, pon música"))
 
 
 class TrailingRecognizer(FakeRecognizer):
@@ -117,9 +120,9 @@ class TrailingWakeTest(unittest.TestCase):
             heard.append(pcm)
             return whisper_text
 
-        listener = jarvis.Listener(os.devnull, lambda f: None, calls["command"].append, calls["idle"].append,
+        listener = escucha.Listener(os.devnull, lambda f: None, calls["command"].append, calls["idle"].append,
                                    transcribe=transcribe, before_wake=self.BEFORE)
-        chunks = [b"P" * jarvis.CHUNK] * 10 + [b"J" * jarvis.CHUNK] + [b"\0" * jarvis.CHUNK] * 30
+        chunks = [b"P" * microfono.CHUNK] * 10 + [b"J" * microfono.CHUNK] + [b"\0" * microfono.CHUNK] * 30
         mic = FakeMic(chunks)
         reads = iter(range(len(chunks)))
         listener.enabled = lambda: next(reads, None) is not None
@@ -145,14 +148,14 @@ class WhisperFilterTest(unittest.TestCase):
         return types.SimpleNamespace(text=text, no_speech_prob=no_speech, avg_logprob=logprob, compression_ratio=ratio)
 
     def test_real_orders_pass(self):
-        self.assertTrue(jarvis.is_speech(self.seg(" sube el volumen")))
+        self.assertTrue(transcripcion.is_speech(self.seg(" sube el volumen")))
         # Unsure but speech-like: still kept, the brain copes with ASR slips.
-        self.assertTrue(jarvis.is_speech(self.seg("pon la musica", no_speech=0.7, logprob=-0.5)))
+        self.assertTrue(transcripcion.is_speech(self.seg("pon la musica", no_speech=0.7, logprob=-0.5)))
 
     def test_noise_and_subtitle_hallucinations_are_dropped(self):
-        self.assertFalse(jarvis.is_speech(self.seg("Gracias.", no_speech=0.8, logprob=-1.3)))
-        self.assertFalse(jarvis.is_speech(self.seg("Subtítulos realizados por la comunidad de Amara.org")))
-        self.assertFalse(jarvis.is_speech(self.seg("sí sí sí sí sí sí sí sí sí sí", ratio=3.1)))
+        self.assertFalse(transcripcion.is_speech(self.seg("Gracias.", no_speech=0.8, logprob=-1.3)))
+        self.assertFalse(transcripcion.is_speech(self.seg("Subtítulos realizados por la comunidad de Amara.org")))
+        self.assertFalse(transcripcion.is_speech(self.seg("sí sí sí sí sí sí sí sí sí sí", ratio=3.1)))
 
 
 if __name__ == "__main__":
@@ -171,7 +174,7 @@ class BargeTest(unittest.TestCase):
 
     def run_loop(self, chunks, speaking=True, followup=True):
         events = {"barge": 0, "wake": [], "heard": []}
-        listener = jarvis.Listener(os.devnull, events["wake"].append, lambda t: None, lambda f: None, vad=FakeVad(),
+        listener = escucha.Listener(os.devnull, events["wake"].append, lambda t: None, lambda f: None, vad=FakeVad(),
                                    speaking=lambda: speaking, on_barge=lambda: events.__setitem__("barge", events["barge"] + 1))
         if followup:
             listener.listen_now(delay=60, timeout=6, followup=True)  # the reply still has a minute to go
@@ -218,7 +221,7 @@ class SileroCheckTest(unittest.TestCase):
             def has_speech(self, pcm, frames=6):
                 return speech
 
-        listener = jarvis.Listener(os.devnull, lambda f: None, calls["command"].append, calls["idle"].append,
+        listener = escucha.Listener(os.devnull, lambda f: None, calls["command"].append, calls["idle"].append,
                                    transcribe=lambda pcm: "", vad=Vad())
         listener.audio, listener.wake_audio = [b"ORDER"], b"WAKE"
         listener._finish(FakeResult("los"), final=False)
@@ -231,26 +234,26 @@ class SileroCheckTest(unittest.TestCase):
         self.assertEqual(self.finish(True)["command"], [["los"]])
 
 
-@unittest.skipUnless(os.path.exists(os.path.join(os.path.dirname(jarvis.__file__), "data", "ultima-orden.wav")),
+@unittest.skipUnless(os.path.exists(os.path.join(rutas.RAIZ, "data", "ultima-orden.wav")),
                      "sin grabación real")
 class RealVadTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import wave
         import numpy
-        cls.vad = jarvis.Vad()
-        with wave.open(os.path.join(os.path.dirname(jarvis.__file__), "data", "ultima-orden.wav")) as w:
+        cls.vad = transcripcion.Vad()
+        with wave.open(os.path.join(rutas.RAIZ, "data", "ultima-orden.wav")) as w:
             cls.voice = w.readframes(w.getnframes())
         rng = numpy.random.default_rng(0)
-        cls.noise = (rng.normal(0, 3000, jarvis.RATE * 2)).astype("<i2").tobytes()
-        t = numpy.arange(jarvis.RATE * 2) / jarvis.RATE
+        cls.noise = (rng.normal(0, 3000, microfono.RATE * 2)).astype("<i2").tobytes()
+        t = numpy.arange(microfono.RATE * 2) / microfono.RATE
         cls.tones = (8000 * numpy.sin(2 * numpy.pi * 440 * t) * (numpy.sin(2 * numpy.pi * 2 * t) > 0)).astype("<i2").tobytes()
 
     def test_the_users_recorded_order_is_speech(self):
         self.assertTrue(self.vad.has_speech(self.voice))
 
     def test_noise_silence_and_beeps_are_not(self):
-        for name, pcm in (("ruido", self.noise), ("silencio", b"\0\0" * jarvis.RATE), ("pitidos", self.tones)):
+        for name, pcm in (("ruido", self.noise), ("silencio", b"\0\0" * microfono.RATE), ("pitidos", self.tones)):
             with self.subTest(name):
                 self.assertFalse(self.vad.has_speech(pcm))
 
@@ -258,7 +261,7 @@ class RealVadTest(unittest.TestCase):
 def tone(db, chunks=1):
     import numpy
     amp = 10 ** (db / 20) * 32767 * 2 ** 0.5
-    t = numpy.arange(jarvis.CHUNK // 2 * chunks) / jarvis.RATE
+    t = numpy.arange(microfono.CHUNK // 2 * chunks) / microfono.RATE
     return (amp * numpy.sin(2 * numpy.pi * 220 * t)).astype("<i2").tobytes()
 
 
@@ -275,36 +278,36 @@ class EarlyTest(unittest.TestCase):
     def feed(self, early, *chunks):
         audio = b""
         for chunk in chunks:
-            for i in range(0, len(chunk), jarvis.CHUNK):
-                audio += chunk[i:i + jarvis.CHUNK]
-                early.feed(chunk[i:i + jarvis.CHUNK], lambda: audio)
+            for i in range(0, len(chunk), microfono.CHUNK):
+                audio += chunk[i:i + microfono.CHUNK]
+                early.feed(chunk[i:i + microfono.CHUNK], lambda: audio)
         return audio
 
     def test_a_pause_after_speaking_starts_whisper_and_its_text_is_used(self):
-        early = jarvis.Early(self.transcribe, room_db=-70)
+        early = transcripcion.Early(self.transcribe, room_db=-70)
         audio = self.feed(early, tone(-20, 10), tone(-80, 10))
         self.assertEqual(early.take(), "pon música")
         self.assertEqual(len(self.calls), 1)
         self.assertLess(self.calls[0], len(audio))
 
     def test_talking_again_drops_it(self):
-        early = jarvis.Early(self.transcribe, room_db=-70)
+        early = transcripcion.Early(self.transcribe, room_db=-70)
         self.feed(early, tone(-20, 10), tone(-80, 4), tone(-40, 2), tone(-80, 1))
         self.assertIsNone(early.take())
 
     def test_a_soft_last_word_also_drops_it(self):
-        early = jarvis.Early(self.transcribe, room_db=-70)
+        early = transcripcion.Early(self.transcribe, room_db=-70)
         self.feed(early, tone(-20, 10), tone(-80, 4), tone(-58, 3))
         self.assertIsNone(early.take())
 
     def test_nothing_said_starts_nothing(self):
-        early = jarvis.Early(self.transcribe, room_db=-70)
+        early = transcripcion.Early(self.transcribe, room_db=-70)
         self.feed(early, tone(-80, 20))
         self.assertIsNone(early.take())
         self.assertEqual(self.calls, [])
 
     def test_a_fan_in_the_room_is_quiet(self):
-        early = jarvis.Early(self.transcribe, room_db=-42)
+        early = transcripcion.Early(self.transcribe, room_db=-42)
         self.feed(early, tone(-15, 10), tone(-42, 10))
         self.assertEqual(early.take(), "pon música")
 
@@ -313,7 +316,7 @@ class DecoyTest(unittest.TestCase):
     """With only "jarvis" in its grammar Vosk mapped everyday talk onto it; common words now absorb that talk."""
 
     def test_wake_grammar_carries_everyday_words(self):
-        listener = jarvis.Listener(os.devnull, lambda f: None, lambda t: None, lambda f: None)
+        listener = escucha.Listener(os.devnull, lambda f: None, lambda t: None, lambda f: None)
         grammar = listener._wake_recognizer(types.SimpleNamespace(KaldiRecognizer=FakeRecognizer), None).grammar
         words = json.loads(grammar)
         self.assertEqual(words[0], "jarvis")
@@ -349,7 +352,7 @@ class PauseTest(unittest.TestCase):
 
     def test_order_goes_on_after_a_pause(self):
         commands = []
-        listener = jarvis.Listener(os.devnull, lambda f: None, commands.append, lambda f: None)
+        listener = escucha.Listener(os.devnull, lambda f: None, commands.append, lambda f: None)
         SegmentRecognizer.texts = iter(["abre el navegador", "y busca dune tres"])
         chunks = [b"JARVIS", b"TALK", b"ENDS", b"\0\0", b"\0\0", b"TALK", b"TALK", b"ENDS"] + [b"\0\0"] * 12
         mic = FakeMic(chunks)
@@ -371,7 +374,7 @@ class LearnedDecoyTest(unittest.TestCase):
         self.dir.cleanup()
 
     def listener(self, whisper_text):
-        listener = jarvis.Listener(os.devnull, lambda f: None, lambda t: None, lambda f: None,
+        listener = escucha.Listener(os.devnull, lambda f: None, lambda t: None, lambda f: None,
                                    transcribe=lambda pcm: whisper_text, decoys_file=self.path)
         listener.audio, listener.wake_audio = [b"ORDER"], b"WAKE"
         return listener
@@ -401,4 +404,4 @@ class LearnedDecoyTest(unittest.TestCase):
     def test_the_list_is_capped(self):
         listener = self.listener(" ".join("palabra%s" % chr(97 + i % 26) * (1 + i // 26) for i in range(900)))
         listener._finish(FakeResult("pon musica"), final=False)
-        self.assertLessEqual(len(json.load(open(self.path, encoding="utf-8"))), jarvis.LEARNED_DECOYS_MAX)
+        self.assertLessEqual(len(json.load(open(self.path, encoding="utf-8"))), escucha.LEARNED_DECOYS_MAX)

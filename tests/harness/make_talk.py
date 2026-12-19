@@ -24,6 +24,6 @@ setTimeout(function () { snap("reply"); ST.voice.listening = true; }, 8000);
 setTimeout(function () { snap("followup"); document.getElementById("aibtn").click(); }, 10000);
 setTimeout(function () { snap("stopped"); OUT.posts = POSTS; OUT.played = PLAYED; var p = document.createElement("pre"); p.id = "RESULT"; p.textContent = JSON.stringify(OUT); document.body.appendChild(p); }, 12000);
 </script>''' % (json.dumps(ST), json.dumps(AC))
-h = open(ROOT + r"\web\index.html", encoding="utf-8").read()
+h = open(ROOT + r"\sereno\panel\web\index.html", encoding="utf-8").read()
 h = h.replace('<script>\n(function', mock + '\n<script>\n(function', 1)
 open("shots/talk.html", "w", encoding="utf-8").write(h)
