@@ -13,7 +13,7 @@ from sereno import rutas
 
 
 CONFIG_PATH = rutas.CONFIG
-TOKEN_PATH = rutas.datos("mcp-token")
+TOKEN_PATH = rutas.data("mcp-token")
 # Legacy (initialize) revisions. A 2026 client probes with server/discover and falls back to initialize on our error.
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 

@@ -67,14 +67,14 @@ class NavExecuteTest(unittest.TestCase):
         ventanas.press, app.GAME.on = self.old
 
     def test_moves_press_keys_and_say_nothing(self):
-        result = acciones.ejecutar({"do": "nav", "key": "pagina_abajo", "count": 3})
+        result = acciones.run({"do": "nav", "key": "pagina_abajo", "count": 3})
         self.assertEqual(result["reply"], "")
         self.assertTrue(result["quiet"])
         self.assertEqual(self.pressed, [(0x22,)] * 3)
 
     def test_never_types_into_a_game(self):
         app.GAME.on = True
-        result = acciones.ejecutar({"do": "nav", "key": "pagina_abajo"})
+        result = acciones.run({"do": "nav", "key": "pagina_abajo"})
         self.assertEqual(self.pressed, [])
         self.assertFalse(result.get("quiet"))
         self.assertTrue(result["reply"])

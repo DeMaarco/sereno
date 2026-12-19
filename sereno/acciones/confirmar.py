@@ -46,10 +46,10 @@ def park(intent, seconds=60):
 
 def park_intent(intent):
     """The brain's hook: parks the intent if it may only run after a yes (acciones.pide_confirmacion), else None."""
-    return park(intent) if acciones.pide_confirmacion(intent) else None
+    return park(intent) if acciones.needs_confirmation(intent) else None
 
 
-def descartar():
+def discard():
     """Forgets what was waiting for a yes ("Jarvis, calla")."""
     with PENDING_LOCK:
         PENDING.update(token=None, intent=None)
@@ -59,4 +59,4 @@ def confirm_pending():
     intent = take_pending()
     if not intent:
         return "No hay nada pendiente de confirmar."
-    return acciones.ejecutar(intent)["reply"]
+    return acciones.run(intent)["reply"]

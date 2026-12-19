@@ -15,7 +15,7 @@ import threading
 import time
 import unicodedata
 
-from sereno.asistente import cerebro
+from sereno.asistente import cerebro, llm
 
 
 # A phrase that passed this many times in a row is retired, so the set keeps changing; failing ones stay.
@@ -134,7 +134,7 @@ class Lab:
         self.folder, self.brain, self.synth, self.recognize, self.correct = folder, brain, synth, recognize, correct
         self.quick, self.names, self.log, self.budget, self.try_volume = quick, names, log, budget, try_volume
         self.rand = rand or random.Random()
-        self.generate = generate or (lambda prompt, schema: cerebro.llm_json(
+        self.generate = generate or (lambda prompt, schema: llm.llm_json(
             brain.llm, brain.local_model, [{"role": "user", "content": prompt}], schema, 0.9, 600, 60)[0])
         self.lock = threading.Lock()
         os.makedirs(folder, exist_ok=True)

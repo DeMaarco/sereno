@@ -88,7 +88,7 @@ class VolumeCheckTest(unittest.TestCase):
     def run_volume(self, level, after):
         stats = types.SimpleNamespace(audio={"volume": after}, refresh_audio=lambda: None)
         with mock.patch.object(audio, "set_volume"), mock.patch.object(app, "STATS", stats):
-            return acciones.ejecutar({"do": "volume", "level": level, "say": "Volumen al %d%%." % level})["reply"]
+            return acciones.run({"do": "volume", "level": level, "say": "Volumen al %d%%." % level})["reply"]
 
     def test_says_so_when_the_volume_did_not_change(self):
         self.assertEqual(self.run_volume(20, 50), "He intentado ponerlo al 20%, pero sigue al 50%.")

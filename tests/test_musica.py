@@ -6,7 +6,7 @@ import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from sereno.asistente import cerebro  # noqa: E402
+from sereno.asistente import herramientas  # noqa: E402
 from sereno.servicios import musica  # noqa: E402
 
 TRACK = {"tracks": {"items": [{"uri": "spotify:track:1", "name": "No puedo vivir sin ti",
@@ -121,14 +121,14 @@ class SpotifyTest(unittest.TestCase):
 
 class BrainMusicTest(unittest.TestCase):
     def test_tool_maps_to_play_intent(self):
-        self.assertIn("poner_musica", cerebro.FIXED_TOOLS)
-        self.assertEqual(cerebro.to_intent("poner_musica", {"consulta": "Aitana", "que": "artista"}, {}),
+        self.assertIn("poner_musica", herramientas.FIXED_TOOLS)
+        self.assertEqual(herramientas.to_intent("poner_musica", {"consulta": "Aitana", "que": "artista"}, {}),
                          {"do": "play", "query": "Aitana", "kind": "artista"})
-        self.assertEqual(cerebro.to_intent("poner_musica", {"consulta": "x", "que": None}, {})["kind"], "cancion")
+        self.assertEqual(herramientas.to_intent("poner_musica", {"consulta": "x", "que": None}, {})["kind"], "cancion")
 
 
     def test_latest_video_tool(self):
-        self.assertEqual(cerebro.to_intent("poner_video", {"consulta": "Folagor", "que": "ultimo_video"}, {}),
+        self.assertEqual(herramientas.to_intent("poner_video", {"consulta": "Folagor", "que": "ultimo_video"}, {}),
                          {"do": "video", "query": "Folagor", "latest": True})
 
 

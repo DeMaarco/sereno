@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sereno.servicios import agenda  # noqa: E402
 from sereno.asistente import reglas  # noqa: E402
-from sereno.asistente import cerebro  # noqa: E402
+from sereno.asistente import herramientas  # noqa: E402
 from sereno.servicios import correo  # noqa: E402
 
 ME = "yo@example.com"
@@ -542,15 +542,15 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(reglas.interpret("abre el correo", {})["do"], "web")
 
     def test_brain_tool(self):
-        self.assertEqual(cerebro.to_intent("correo", {"que": "candidaturas"}, {}), {"do": "applications"})
-        self.assertEqual(cerebro.to_intent("correo", {"que": "resumen"}, {}), {"do": "mail"})
-        self.assertEqual(cerebro.to_intent("correo", {"que": None}, {}), {"do": "mail"})
-        self.assertIn("correo", cerebro.SPOKEN_TOOLS)
-        variants = cerebro.build_schema_local({"games": [], "apps": [], "devices": [], "actions": []})
+        self.assertEqual(herramientas.to_intent("correo", {"que": "candidaturas"}, {}), {"do": "applications"})
+        self.assertEqual(herramientas.to_intent("correo", {"que": "resumen"}, {}), {"do": "mail"})
+        self.assertEqual(herramientas.to_intent("correo", {"que": None}, {}), {"do": "mail"})
+        self.assertIn("correo", herramientas.SPOKEN_TOOLS)
+        variants = herramientas.build_schema_local({"games": [], "apps": [], "devices": [], "actions": []})
         tool = next(v for v in variants["properties"]["acciones"]["items"]["anyOf"]
                     if v["properties"]["herramienta"]["enum"] == ["correo"])
         self.assertEqual(tool["properties"]["que"]["anyOf"][0]["enum"], ["resumen", "candidaturas"])
-        self.assertEqual(cerebro.drop_empty([{"herramienta": "correo", "que": None}]),
+        self.assertEqual(herramientas.drop_empty([{"herramienta": "correo", "que": None}]),
                          [{"herramienta": "correo", "que": None}])
 
 

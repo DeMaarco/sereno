@@ -5,7 +5,7 @@ import threading
 from urllib.parse import quote_plus
 
 from sereno import app
-from sereno.acciones import accion, en_pantalla
+from sereno.acciones import action, en_pantalla
 from sereno.asistente import reglas
 from sereno.windows import archivos, ventanas
 
@@ -13,19 +13,19 @@ from sereno.windows import archivos, ventanas
 WEBS = {}  # {name: address} of the sites the user visits; the name learner (voz/puente.py) fills it
 
 
-@accion("search")
-def buscar(intent):
+@action("search")
+def search(intent):
     base = ("https://www.youtube.com/results?search_query=" if intent["where"] == "youtube"
             else "https://www.google.com/search?q=")
     os.startfile(base + quote_plus(intent["query"]))
 
 
-def _papelera(intent):
+def _to_trash(intent):
     return intent.get("op") == "papelera"
 
 
-@accion("files", confirmar=_papelera)
-def archivo(intent):
+@action("files", confirm=_to_trash)
+def files(intent):
     try:
         return archivos.run(intent["op"], intent, reglas.best_match)
     except ValueError:
@@ -36,8 +36,8 @@ def archivo(intent):
         return "No tienes %s instalado; te abro la web." % intent["nombre"]
 
 
-@accion("web")
-def abrir_web(intent):
+@action("web")
+def open_web(intent):
     try:
         programs = archivos.start_menu_programs()
         programa = next(filter(None, (archivos.app_named(n, programs)

@@ -23,6 +23,7 @@ LOGIN_LOCK = threading.Lock()
 # One-time value the Spotify page embeds in its form: a GET from another website cannot read it, so it cannot
 # swap the linked Client ID (which would unlink Spotify) by loading /spotify?client_id=... in an <img>.
 SPOTIFY_FORM = {"nonce": secrets.token_urlsafe(16)}
+GOOGLE_FORM = {"nonce": secrets.token_urlsafe(16)}  # the same protection for the Google Calendar link
 MIME = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8",
         ".css": "text/css; charset=utf-8", ".png": "image/png", ".json": "application/json"}
 
@@ -37,6 +38,21 @@ y pulsa <i>Create app</i>.</li><li>Nombre: Jarvis. Redirect URI: <code>%(redirec
 <li>Copia el <i>Client ID</i> de la app, pégalo aquí y acepta en Spotify.</li></ol>
 <form><input name="client_id" placeholder="Client ID" autocomplete="off"><input type="hidden" name="n"
 value="%(nonce)s"><button>Conectar</button></form>"""
+
+GOOGLE_PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Jarvis y Google Calendar</title><style>body{font:16px system-ui;max-width:640px;margin:2em auto;padding:0 16px;
+background:#111;color:#eee}input{width:100%%;padding:.5em;font:inherit;margin-top:.4em}button{margin-top:.6em;
+padding:.5em 1.2em;font:inherit}code{background:#222;padding:2px 4px}b{color:#8ab4f8}a{color:#8ab4f8}</style>
+<h1>Jarvis y Google Calendar</h1><p>Estado: <b>%(status)s</b></p><p>%(msg)s</p>
+<ol><li>En <a href="https://console.cloud.google.com/apis/library/calendar-json.googleapis.com">Google Cloud</a>
+crea un proyecto y activa la API de Google Calendar.</li>
+<li>En <i>Google Auth Platform &gt; Clientes</i> crea un cliente OAuth de tipo <i>App de escritorio</i>. En
+<i>Público</i>, añádete como usuario de prueba.</li>
+<li>Copia aquí su ID de cliente y su secreto y acepta en Google. Jarvis volverá a <code>%(redirect)s</code>.</li></ol>
+<form><input name="client_id" placeholder="ID de cliente (….apps.googleusercontent.com)" autocomplete="off">
+<input name="client_secret" placeholder="Secreto del cliente" autocomplete="off"><input type="hidden" name="n"
+value="%(nonce)s"><button>Conectar</button></form>
+<p>Solo pide permiso para crear eventos (<code>calendar.events</code>) y siempre te pregunta antes de apuntar uno.</p>"""
 
 
 
@@ -103,6 +119,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         path, _, query = self.path.partition("?")
         params = {k: v[0] for k, v in parse_qs(query).items()}
+        if path.startswith("/google"):
+            return self._google(path, params)
         if path.startswith("/spotify"):
             return self._spotify(path, params)
         if path == "/api/state":
@@ -208,6 +226,31 @@ class Handler(BaseHTTPRequestHandler):
                                "redirect": html.escape(app.SPOTIFY.redirect_uri), "nonce": SPOTIFY_FORM["nonce"]}
         return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
 
+    def _google(self, path, params):
+        """Links Google Calendar (calendario_google.py); like Spotify, only from this PC's own browser."""
+        if self.client_address[0] not in ("127.0.0.1", "::1"):
+            return self._send(403, "Conecta Google Calendar desde el navegador del PC.".encode("utf-8"),
+                              "text/plain; charset=utf-8")
+        msg = ""
+        try:
+            if path == "/google/callback":
+                if params.get("error"):
+                    raise ValueError("Google no ha dado permiso (%s)." % params["error"])
+                app.GOOGLE_CALENDAR.finish_login(params.get("code", ""), params.get("state"))
+                msg = "Listo: Google Calendar conectado. Ya puedes decir \"Jarvis, apúntame...\". Puedes cerrar esta pestaña."
+            elif params.get("client_id"):
+                if not config.same_secret(params.get("n", ""), GOOGLE_FORM["nonce"]):
+                    raise ValueError("Pega los datos en el formulario de esta página.")
+                GOOGLE_FORM["nonce"] = secrets.token_urlsafe(16)
+                url = app.GOOGLE_CALENDAR.login_url(params["client_id"], params.get("client_secret", ""))
+                return self._send(302, b"", headers={"Location": url})
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            msg = str(exc)
+        status = "Conectado." if app.GOOGLE_CALENDAR.linked() else "Sin conectar."
+        page = GOOGLE_PAGE % {"status": html.escape(status), "msg": html.escape(msg),
+                              "redirect": html.escape(app.GOOGLE_CALENDAR.redirect_uri), "nonce": GOOGLE_FORM["nonce"]}
+        return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
+
     def do_POST(self):
         if self._blocked():
             return
@@ -302,7 +345,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, {"error": "no encontrado"})
 
 
-def servir(port):
+def serve(port):
     """Serves the panel until the process ends."""
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     print("Panel de escritorio en marcha")

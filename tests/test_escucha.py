@@ -234,7 +234,7 @@ class SileroCheckTest(unittest.TestCase):
         self.assertEqual(self.finish(True)["command"], [["los"]])
 
 
-@unittest.skipUnless(os.path.exists(os.path.join(rutas.RAIZ, "data", "ultima-orden.wav")),
+@unittest.skipUnless(os.path.exists(os.path.join(rutas.ROOT, "data", "ultima-orden.wav")),
                      "sin grabación real")
 class RealVadTest(unittest.TestCase):
     @classmethod
@@ -242,7 +242,7 @@ class RealVadTest(unittest.TestCase):
         import wave
         import numpy
         cls.vad = transcripcion.Vad()
-        with wave.open(os.path.join(rutas.RAIZ, "data", "ultima-orden.wav")) as w:
+        with wave.open(os.path.join(rutas.ROOT, "data", "ultima-orden.wav")) as w:
             cls.voice = w.readframes(w.getnframes())
         rng = numpy.random.default_rng(0)
         cls.noise = (rng.normal(0, 3000, microfono.RATE * 2)).astype("<i2").tobytes()

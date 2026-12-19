@@ -44,6 +44,10 @@ try { $modelos = (Invoke-RestMethod http://localhost:1235/v1/models -TimeoutSec 
 catch { throw "LM Studio no responde en el puerto 1235: abre LM Studio y arranca el servidor local en ese puerto." }
 if ($modelos -notcontains $Modelo) { throw "LM Studio no tiene el modelo $Modelo: descárgalo desde Discover (lo ves con lms ls)." }
 Ok "modelo listo"
+# Opcional: la memoria por significado. Sin este modelo, la memoria busca por palabras.
+if (-not ($modelos | Where-Object { $_ -like "*embed*" })) {
+    Write-Host "    opcional: para la memoria por significado, descarga un modelo de embeddings: lms get nomic-ai/nomic-embed-text-v1.5" -ForegroundColor Yellow
+} else { Ok "modelo de embeddings listo (memoria por significado)" }
 
 Paso "Modelos de voz"
 New-Item -ItemType Directory -Force models, models\kokoro, models\whisper | Out-Null

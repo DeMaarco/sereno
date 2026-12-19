@@ -4,18 +4,18 @@ import ctypes
 import subprocess
 
 from sereno import app, config
-from sereno.acciones import accion, botones, confirmar
+from sereno.acciones import action, botones, confirmar
 from sereno.asistente import reglas
 from sereno.servicios import juegos, uso
 from sereno.windows import monitor, teclado, ventanas, win32
 
 
-def _boton_que_pregunta(intent):
+def _button_asks(intent):
     return bool((config.find_action(intent.get("id")) or {}).get("confirm"))
 
 
-@accion("action", confirmar=_boton_que_pregunta)
-def boton(intent):
+@action("action", confirm=_button_asks)
+def press_button(intent):
     action = config.find_action(intent["id"])
     if not action:
         return {"reply": "Ese botón ya no está en el panel."}
@@ -34,13 +34,13 @@ def schedule_shutdown(seconds):
     subprocess.Popen(["shutdown", "/s", "/t", str(min(int(seconds), 315359999))], creationflags=win32.CREATE_NO_WINDOW)
 
 
-@accion("shutdown_in", confirmar=True)
-def apagar_en(intent):
+@action("shutdown_in", confirm=True)
+def shutdown_in(intent):
     schedule_shutdown(intent["seconds"])
 
 
-@accion("goodnight", confirmar=lambda intent: bool(intent.get("shutdown")))
-def buenas_noches(intent):
+@action("goodnight", confirm=lambda intent: bool(intent.get("shutdown")))
+def goodnight(intent):
     if (app.STATS.playing or {}).get("status") == "Playing":
         teclado.press_keys("media_play_pause")
     secs = intent.get("shutdown")
@@ -58,45 +58,45 @@ def buenas_noches(intent):
     return dict(extra, say=say)
 
 
-@accion("status")
-def como_va_el_pc(intent):
+@action("status")
+def pc_status(intent):
     return monitor.status_reply(app.STATS.snapshot())
 
 
-@accion("type")
-def escribir(intent):
+@action("type")
+def type_text(intent):
     teclado.type_text(intent["text"])
 
 
-@accion("game")
-def jugar(intent):
+@action("game")
+def launch_game(intent):
     juegos.launch_game(intent["appid"])
     uso.count_use("game:" + intent["appid"])
 
 
-@accion("window")
-def ventana(intent):
+@action("window")
+def window(intent):
     return ventanas.run(intent["action"], intent.get("name"))
 
 
-@accion("nav")
-def moverse(intent):
+@action("nav")
+def navigate(intent):
     if app.GAME.on:
         return {"reply": "Estás jugando; no toco el teclado.", "ok": False}
     ventanas.navigate(intent["key"], intent.get("count", 1))
     return {"reply": "", "ok": True, "quiet": True}
 
 
-@accion("hush")
-def callar(intent):
+@action("hush")
+def hush(intent):
     # The wake word already cut the reply; what was waiting for a yes is dropped too, and nothing is said.
     app.VOICE._cut("callado por voz")
-    confirmar.descartar()
+    confirmar.discard()
     return {"reply": "", "ok": True}
 
 
-@accion("private")
-def modo_privado(intent):
+@action("private")
+def private_mode(intent):
     app.VOICE.set_private(intent["on"])
     if intent["on"]:
         return "Modo privado: micrófono apagado y no escucho nada. Para volver, toca el candado del panel."

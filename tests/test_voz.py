@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sereno.voz import escucha  # noqa: E402
 from sereno.voz import habla  # noqa: E402
-import aislado  # noqa: E402,F401  (before server: keeps the tests out of the real data/)
+import aislado  # noqa: E402,F401  (sets up Sereno with a temporary data folder)
 from sereno import acciones  # noqa: E402
 from sereno import app  # noqa: E402
 from sereno.acciones import confirmar  # noqa: E402
@@ -167,7 +167,7 @@ class AppOrWebTest(unittest.TestCase):
         opened = []
         with mock.patch.object(archivos, "start_menu_programs", return_value=programs), \
                 mock.patch.object(os, "startfile", side_effect=opened.append):
-            reply = acciones.ejecutar(intent)["reply"]
+            reply = acciones.run(intent)["reply"]
         return reply, opened
 
     def test_a_site_opens_its_app_when_installed(self):
@@ -199,7 +199,7 @@ class AppOrWebTest(unittest.TestCase):
 class HushTest(unittest.TestCase):
     def test_hush_drops_the_pending_confirmation_and_says_nothing(self):
         confirmar.PENDING.update(token="t", intent={"do": "shutdown_in", "seconds": 1800}, until=time.time() + 60)
-        self.assertEqual(acciones.ejecutar({"do": "hush"})["reply"], "")
+        self.assertEqual(acciones.run({"do": "hush"})["reply"], "")
         self.assertIsNone(confirmar.PENDING["intent"])
         self.assertEqual(confirmar.confirm_pending(), "No hay nada pendiente de confirmar.")
 

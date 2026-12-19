@@ -1,0 +1,110 @@
+"""Speaking the reply while the model is still writing it.
+
+The model answers with JSON, {"acciones": [...], "respuesta": "..."}, which arrives a few characters at a time.
+ReplyStream reads it as it comes and hands each finished sentence of "respuesta" to on_sentence, so the first one can
+be said before the model has finished the rest (a long answer from the internet takes several seconds to write).
+
+Only a reply with no actions is spoken early: with actions, what is said depends on how they went (the panel reads the
+real data, a failure is reported, a shutdown waits for a yes), so that reply waits for the whole answer as before.
+"""
+import json
+import re
+
+
+ACTIONS_KEY = re.compile(r'"acciones"\s*:\s*\[\s*(\S)')
+REPLY_KEY = re.compile(r'"respuesta"\s*:\s*"')
+SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
+LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+URL = re.compile(r"\s*\(?https?://\S+\)?")
+
+
+def speakable(text):
+    """A link read aloud is noise: keep the link text, drop the address (as cerebro does with the whole reply)."""
+    return URL.sub("", LINK.sub(r"\1", text)).strip()
+
+
+class ReplyStream:
+    """Feed it the model's JSON text as it arrives; it calls on_sentence(text) for each finished sentence of the reply.
+
+    keep(sentence) -> bool may refuse a sentence (the local model saying it has to look something up: Claude will
+    answer instead); after a refused sentence nothing else is spoken from this stream.
+    """
+
+    def __init__(self, on_sentence, keep=lambda sentence: True):
+        self.on_sentence, self.keep = on_sentence, keep
+        self.raw = ""
+        self.no_actions = None  # unknown until the "acciones" array opens
+        self.text = ""  # the reply decoded so far
+        self.sent = 0  # characters of self.text already handed over (or held back)
+        self.spoken = []
+        self.stopped = False
+
+    def feed(self, chunk):
+        if not chunk or self.stopped:
+            return
+        self.raw += chunk
+        if self.no_actions is None:
+            m = ACTIONS_KEY.search(self.raw)
+            if m:
+                self.no_actions = m.group(1) == "]"
+                if not self.no_actions:
+                    self.stopped = True
+                    return
+        self.text = self._decode()
+        if self.no_actions:
+            self._emit(final=False)
+
+    def finish(self):
+        """The answer is complete: the last sentence goes out too."""
+        if self.stopped or not self.no_actions:
+            return
+        self.text = self._decode()
+        self._emit(final=True)
+
+    @property
+    def said(self):
+        """Everything spoken so far, as one text."""
+        return " ".join(self.spoken)
+
+    def _decode(self):
+        m = REPLY_KEY.search(self.raw)
+        if not m:
+            return ""
+        body, out, i = self.raw[m.end():], [], 0
+        while i < len(body):
+            c = body[i]
+            if c == '"':
+                break
+            if c == "\\":
+                if i + 1 >= len(body):
+                    break  # the escape is cut in two: wait for the rest
+                if body[i + 1] == "u":
+                    if i + 6 > len(body):
+                        break
+                    out.append(json.loads('"%s"' % body[i:i + 6]))
+                    i += 6
+                    continue
+                out.append(json.loads('"%s"' % body[i:i + 2]))
+                i += 2
+                continue
+            out.append(c)
+            i += 1
+        return "".join(out)
+
+    def _emit(self, final):
+        pending = self.text[self.sent:]
+        parts = SENTENCE_END.split(pending)
+        ready = parts if final else parts[:-1]
+        for part in ready:
+            self.sent += len(part)
+            # Account for the whitespace the split took after this sentence.
+            while self.sent < len(self.text) and self.text[self.sent].isspace():
+                self.sent += 1
+            sentence = speakable(part)
+            if not sentence:
+                continue
+            if not self.keep(sentence):
+                self.stopped = True
+                return
+            self.spoken.append(sentence)
+            self.on_sentence(sentence)

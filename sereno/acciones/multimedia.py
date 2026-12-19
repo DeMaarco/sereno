@@ -2,13 +2,13 @@
 import os
 
 from sereno import app
-from sereno.acciones import accion
+from sereno.acciones import action
 from sereno.servicios import musica
 from sereno.windows import teclado
 
 
-@accion("media")
-def reproducir_o_pausar(intent):
+@action("media")
+def play_or_pause(intent):
     status = (app.STATS.playing or {}).get("status")
     if status and (status == "Playing") == intent["play"]:
         return "Ya está sonando." if intent["play"] else "Ya está en pausa."
@@ -16,21 +16,21 @@ def reproducir_o_pausar(intent):
     return None
 
 
-@accion("playing")
-def que_suena(intent):
+@action("playing")
+def now_playing(intent):
     p = app.STATS.playing
     if not p:
         return "No suena nada ahora mismo."
     return "Suena %s%s." % (p["title"], " de " + p["artist"] if p.get("artist") else "")
 
 
-@accion("play")
-def poner_musica(intent):
+@action("play")
+def play(intent):
     return play_music(intent["query"], intent.get("kind", "cancion"))
 
 
-@accion("video")
-def poner_video(intent):
+@action("video")
+def video(intent):
     return play_video(intent["query"], intent.get("latest"))
 
 

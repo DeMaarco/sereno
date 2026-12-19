@@ -7,7 +7,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sereno.asistente import reglas  # noqa: E402
-from sereno.asistente import cerebro  # noqa: E402
+from sereno.asistente import herramientas  # noqa: E402
 from sereno.windows import notificaciones  # noqa: E402
 
 T0 = 1_800_000_000
@@ -77,7 +77,7 @@ class NotificationsTest(unittest.TestCase):
     def test_voice_routes(self):
         self.assertEqual(reglas.interpret("¿tengo mensajes?", {}), {"do": "notifications"})
         self.assertEqual(reglas.interpret("léeme las notificaciones", {}), {"do": "notifications"})
-        self.assertEqual(cerebro.to_intent("notificaciones", {}, {}), {"do": "notifications"})
+        self.assertEqual(herramientas.to_intent("notificaciones", {}, {}), {"do": "notifications"})
 
 
 class NoiseTest(unittest.TestCase):

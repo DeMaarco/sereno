@@ -4,7 +4,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from sereno.asistente import cerebro  # noqa: E402
+from sereno.asistente import herramientas  # noqa: E402
 from sereno.servicios import tiempo  # noqa: E402
 
 DATA = {"current": {"temperature_2m": 6.9, "apparent_temperature": 3.4, "weather_code": 1, "wind_speed_10m": 6.5},
@@ -33,10 +33,10 @@ class WeatherTest(unittest.TestCase):
         self.assertTrue(tiempo.forecast(None).startswith("¿De qué ciudad?"))
 
     def test_brain_uses_the_tool_not_the_web(self):
-        self.assertEqual(cerebro.to_intent("tiempo", {"consulta": "Granada", "que": "manana"}, {}),
+        self.assertEqual(herramientas.to_intent("tiempo", {"consulta": "Granada", "que": "manana"}, {}),
                          {"do": "weather", "city": "Granada", "day": "manana"})
-        self.assertIn("tiempo", cerebro.SPOKEN_TOOLS)
-        self.assertNotIn("el tiempo, ", cerebro.LOCAL_EXTRA)
+        self.assertIn("tiempo", herramientas.SPOKEN_TOOLS)
+        self.assertNotIn("el tiempo, ", herramientas.LOCAL_EXTRA)
 
 
 if __name__ == "__main__":

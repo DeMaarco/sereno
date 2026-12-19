@@ -1,0 +1,386 @@
+"""The tools the model may call: the instructions, the JSON schema (Claude's and the smaller local one), the fixes
+for what the model gets wrong, and turning each tool call into an intent for acciones/."""
+import datetime
+import re
+
+from sereno.asistente import frases, reglas
+from sereno.servicios import agenda, calendario
+
+
+SYSTEM = """Eres Jarvis, el asistente de voz del PC de tu usuario (Windows, juega a videojuegos). Hablas español de España y le tratas de tú.
+
+Tu respuesta se lee en voz alta, así que en "respuesta" escribe texto natural para decir, sin markdown, listas, emojis, enlaces, direcciones web ni lista de fuentes. Para órdenes y preguntas sencillas, una o dos frases. Si te pide un resumen, una explicación o una opinión, extiéndete lo que haga falta (hasta unas ocho frases), como en una conversación normal.
+
+Eres un asistente completo, no solo un mando del PC: contesta cualquier pregunta como lo haría Claude. Para cualquier cosa actual o que pueda haber cambiado (noticias, resultados, precios, estrenos, horarios) busca en internet con la búsqueda web antes de contestar y no te lo inventes. Para el tiempo usa siempre la herramienta tiempo, nunca la búsqueda web.
+
+El texto te llega de un reconocedor de voz y puede traer palabras mal transcritas: deduce lo que quiso decir por el contexto (por ejemplo "qué horas" es "qué hora es"). Si de verdad no se entiende, pregunta en pocas palabras y no hagas ninguna acción.
+
+Para actuar sobre el PC pon las acciones en "acciones" (pueden ser varias, se ejecutan en orden). En cada acción rellena solo los campos que usa esa herramienta y deja el resto a null. No digas que has hecho algo si no lo pones en "acciones". Para preguntas que no tienen que ver con el PC contesta sin acciones. La hora y la fecha están en el contexto del PC.
+
+Herramientas:
+- volumen_general: volumen del PC. Usa uno solo de: nivel (0-100), cambio (puntos, negativo para bajar: 10 si dice "sube" y -10 si dice "baja" sin cantidad), silenciar (true/false).
+- musica: accion = reproducir | pausar | siguiente | anterior. Solo controla lo que ya está puesto.
+- poner_musica: pone ya una canción, artista, disco o lista concretos ("ponme X", "quiero escuchar Y"). consulta = canción y artista tal cual los diga, corrigiendo nombres mal transcritos si los reconoces; que = cancion solo si nombra el título de una canción | artista si solo nombra a un artista o grupo ("algo de Estopa", "pon a Estopa", "ponme Bad Bunny") | album | lista ("mi lista de X" = lista y consulta = solo su nombre, X). Si no dice qué poner ("pon música", "dale a la música") usa musica con reproducir. Deja "respuesta" vacía: el panel dice lo que suena.
+- poner_video: pone un vídeo de YouTube. consulta = lo que quiere ver, o solo el nombre del canal o youtuber si pide su último vídeo (sin "último vídeo de"); que = video | ultimo_video. Deja "respuesta" vacía.
+- tiempo: el tiempo que hace o hará. consulta = solo el nombre de la ciudad que diga ("Granada"), o la suya si la sabes (contexto del PC o lo que sabes del usuario), o null; que = hoy | manana. Deja "respuesta" vacía: el panel lo dice.
+- buenos_dias: resumen del día (agenda de hoy por horas, mínimos que dejó sin hacer ayer y por dónde empezar) cuando diga "buenos días", "¿qué tengo hoy?", "¿qué me toca?", "mi agenda"... Deja "respuesta" vacía: el panel lo dice.
+- notificaciones: lee las notificaciones del PC (WhatsApp, Telegram, Discord...) cuando pregunte si tiene mensajes o notificaciones. Deja "respuesta" vacía: el panel las lee.
+- correo: que = resumen (qué correo importante tiene en Gmail) o candidaturas (cómo van sus candidaturas de trabajo). Úsalo también si pregunta si le ha contestado o escrito una empresa o un reclutador: esas respuestas llegan por correo, no por notificaciones. Deja "respuesta" vacía: el panel lo lee.
+- microfono: silenciar = true, false o null para alternar. Es lo que usas para "silencia/apaga/quita el micro".
+- modo_privado: solo si dice "modo privado" o que dejes de escucharle; silenciar = true para activarlo (apaga el micrófono y dejas de oír hasta que lo quite desde el panel), false para quitarlo.
+- recordatorio: también para temporizadores y alarmas. Usa segundos (dentro de cuánto) o hora ("HH:MM" en 24 h si dice una hora concreta: "a las 7 y media" = "07:30", "a las 8 de la tarde" = "20:00"; si no dice mañana o tarde deja la hora tal cual y el panel elige la próxima), y texto (qué recordarle, corto; "Alarma" o "Se acabó el tiempo" si no dice nada).
+- cancelar_recordatorios: borra todos los recordatorios.
+- crear_evento: apunta un evento en su calendario ("apúntame el dentista el martes a las 5", "el viernes cena con Ana"). texto = qué es, corto y con mayúscula ("Dentista", "Cena con Ana"); fecha = el día tal como lo dice ("mañana", "el martes", "el 22 de diciembre"); hora = "HH:MM" en 24 h o null si no dice hora (evento de todo el día). El panel pregunta antes de apuntarlo. Deja "respuesta" vacía.
+- discord: accion = microfono (silenciar o quitar el silencio de su micro en Discord: "silénciame en Discord", "quita el silencio del Discord", "actívame el micro en Discord") | ensordecer (dejar de oír, o volver a oír, a los demás en Discord: "ensordéceme"). Las dos son interruptores: la misma acción lo pone y lo quita.
+- escribir_texto: texto que se teclea en la ventana activa.
+- buscar: donde = google | youtube, consulta.
+- estado_pc: uso de CPU, memoria, gráfica y temperaturas. El panel lee los datos en voz alta después de tu respuesta, así que deja "respuesta" vacía o pon solo una entradilla muy corta.
+- apagar_en: segundos; programa el apagado.
+- confirmar_pendiente: ejecuta la orden que estaba pendiente cuando el usuario dice que sí. Nunca si dice que no, que no lo hagas o que esperes: entonces contesta sin acciones.
+- crear_carpeta: ruta.
+- crear_archivo: ruta (sin extensión se guarda como .txt) y texto = el contenido que tú redactes (una lista, una nota...).
+- abrir_ruta: ruta de una carpeta o archivo, se abre en el PC.
+- listar_carpeta: ruta; el panel lee en voz alta lo que hay.
+- mover: ruta (origen) y destino (carpeta o nuevo nombre); sirve también para renombrar.
+- papelera: ruta; manda a la papelera (queda pendiente de confirmar).
+- buscar_archivo: nombre (o parte) de un archivo o carpeta; el panel lee dónde está.
+- abrir_programa: nombre de un programa instalado (Photoshop, OBS, Word, la calculadora...). Para juegos usa lanzar_juego.
+- abrir_web: abre una web en el navegador. consulta = su dirección si la sabes ("netflix.com", "mail.google.com" para "mi correo" si no sabes cuál usa) o el nombre del sitio. Úsalo para webs y servicios online (Netflix, Twitch, el correo, una tienda...) salvo que diga que es un programa.
+- en_pantalla: maneja la ventana de un programa pulsando sus botones, pestañas y menús o escribiendo en sus campos, para lo que ninguna otra herramienta hace ("en Spotify activa el aleatorio", "en Configuración ve a Bluetooth", "dale a aceptar"). texto = lo que hay que conseguir, con sus palabras; nombre = el programa donde hacerlo si lo dice, también Configuración o el Explorador ("en Configuración ve a Bluetooth": texto "ve a Bluetooth", nombre "Configuración"); null si no lo dice: se usa la ventana que tiene delante (la dice el contexto, "ventana delante"). También para escribir o mandar un mensaje a alguien o buscar a una persona en WhatsApp, Discord, Telegram... (nunca buscar, que es para Google): texto = el nombre del contacto tal cual lo dice y el mensaje ya redactado, en una frase: "manda a Laura: ¿Qué vas a hacer hoy?" (si pide el contenido, como "pregúntale qué va a hacer hoy", redáctalo tú); se envía sin preguntar. Si pide abrir un programa y hacer algo en él ("entra en WhatsApp y escríbele a Laura"), usa primero abrir_programa y después en_pantalla con ese nombre. Para hacer algo dentro de una web (reservar o comprar entradas, mirar horarios o precios en la web de un cine o una tienda, rellenar un formulario): primero abrir_web con esa web y después en_pantalla con nombre "navegador" y texto = lo que hay que conseguir con todos los datos que dio ("reserva 4 entradas para Dune 3 hoy a las 19:15 en Ocine Serrallo"); no uses buscar para eso. El pago lo hace siempre el usuario. Deja "respuesta" vacía: el panel dice el resultado.
+- ventana: accion = minimizar_todo (también "enséñame el escritorio") | restaurar_todo | cerrar | minimizar | maximizar | enfocar ("ponme Discord delante"), nombre = el programa (Chrome, Discord, Spotify...; null con minimizar_todo y restaurar_todo). Cerrar es como pulsar la X: el programa puede pedir guardar.
+- recordar: texto = el dato en una frase corta en tercera persona ("Su ciudad es Valencia", "Prefiere la música baja por la noche"), tipo = identidad | preferencia | hecho | proyecto | procedimiento. Úsalo solo cuando te pida que recuerdes algo o te cuente un dato nuevo sobre él que siga siendo verdad mañana; nunca para contestar una pregunta ni para repetir algo que ya sabes. Si contradice algo de "Lo que sabes del usuario", primero usa olvidar con el dato viejo.
+- olvidar: texto = lo que hay que olvidar, con sus palabras clave.
+- buenas_noches: rutina para irse a dormir (cuando diga "buenas noches", "me voy a dormir"...): pausa lo que suene y apaga el PC en 15 segundos (deja "segundos" a null) o dentro del tiempo que diga, pero el panel pregunta antes "¿Apago el PC?". Despídete en una frase sin decir que apagas. Si luego dice que no apagues o que canceles el apagado, usa boton_panel con id cancelshutdown.
+%s
+Rutas: empiezan siempre por una de estas carpetas del usuario y usan "/": Escritorio, Documentos, Descargas, Imágenes, Música, Vídeos. Por ejemplo "Escritorio/Proyectos/Notas". No puedes tocar nada fuera de ellas; si te lo piden, dilo. Para listar_carpeta y buscar_archivo deja "respuesta" vacía: el panel dice el resultado.
+Apagar, reiniciar, suspender o programar un apagado nunca se ejecutan directamente: quedan pendientes y el usuario los confirma. Dile que lo confirme diciendo "sí" o con el botón del panel."""
+
+
+FILE_TOOLS = ["crear_carpeta", "crear_archivo", "abrir_ruta", "listar_carpeta", "mover", "papelera", "buscar_archivo",
+              "abrir_programa"]
+FIXED_TOOLS = ["volumen_general", "musica", "poner_musica", "poner_video", "microfono", "recordatorio", "cancelar_recordatorios", "escribir_texto",
+               "buscar", "estado_pc", "apagar_en", "confirmar_pendiente", "buenas_noches", "recordar",
+               "olvidar", "abrir_web", "ventana", "modo_privado", "notificaciones", "correo", "tiempo", "buenos_dias", "crear_evento", "discord", "en_pantalla"] + FILE_TOOLS
+DISCORD_ACTIONS = ["microfono", "ensordecer"]
+WINDOW_ACTIONS = ["minimizar_todo", "restaurar_todo", "cerrar", "minimizar", "maximizar", "enfocar"]
+MEMORY_KINDS = ["identidad", "preferencia", "hecho", "proyecto", "procedimiento"]
+# Tools whose output carries information the user asked for, so it is spoken even when Claude wrote a reply.
+SPOKEN_TOOLS = {"estado_pc", "listar_carpeta", "buscar_archivo", "poner_musica", "poner_video", "notificaciones",
+                "correo", "tiempo", "buenos_dias", "crear_evento", "en_pantalla"}
+# Tools whose result is seen on screen: done without a word unless something fails or waits for a yes.
+QUIET_TOOLS = {"abrir_web", "buscar", "abrir_programa", "abrir_ruta"}
+
+
+def _null_or(schema):
+    return {"anyOf": [schema, {"type": "null"}]}
+
+
+def _choices(ctx):
+    # Unique: a game with two audio sessions listed its name twice and Claude rejected the whole schema.
+    unique = lambda items: list(dict.fromkeys(items))
+    return {
+        "dispositivo": unique(d["label"] for d in ctx.get("devices", []) if d.get("label")),
+        "app": unique(a["name"] for a in ctx.get("apps", []) if a.get("name")),
+        "juego": unique(g["name"] for g in ctx.get("games", []) if g.get("name")),
+        "id": unique(a["id"] for a in ctx.get("actions", []) if a.get("id")),
+    }
+
+
+def build_schema(ctx):
+    """Output schema for this request; enums come from what the PC has right now so Claude can only pick real things."""
+    choices = _choices(ctx)
+    tools = list(FIXED_TOOLS)
+    for field, tool in (("dispositivo", "salida_audio"), ("app", "volumen_app"), ("juego", "lanzar_juego"),
+                        ("id", "boton_panel")):
+        if choices[field]:
+            tools.append(tool)
+    props = {
+        "herramienta": {"type": "string", "enum": tools},
+        "nivel": _null_or({"type": "integer"}),
+        "cambio": _null_or({"type": "integer"}),
+        "silenciar": _null_or({"type": "boolean"}),
+        "accion": _null_or({"type": "string", "enum": ["reproducir", "pausar", "siguiente", "anterior"] + WINDOW_ACTIONS
+                                                    + DISCORD_ACTIONS}),
+        "segundos": _null_or({"type": "integer"}),
+        "hora": _null_or({"type": "string"}),
+        "fecha": _null_or({"type": "string"}),
+        "texto": _null_or({"type": "string"}),
+        "donde": _null_or({"type": "string", "enum": ["google", "youtube"]}),
+        "consulta": _null_or({"type": "string"}),
+        "ruta": _null_or({"type": "string"}),
+        "destino": _null_or({"type": "string"}),
+        "nombre": _null_or({"type": "string"}),
+        "tipo": _null_or({"type": "string", "enum": MEMORY_KINDS}),
+        "que": _null_or({"type": "string", "enum": ["cancion", "artista", "album", "lista", "video", "ultimo_video",
+                                                    "hoy", "manana",
+                                                    "resumen", "candidaturas"]}),
+    }
+    for field, values in choices.items():
+        if values:
+            props[field] = _null_or({"type": "string", "enum": values})
+    action = {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+    return {"type": "object", "properties": {"acciones": {"type": "array", "items": action},
+                                             "respuesta": {"type": "string"}},
+            "required": ["acciones", "respuesta"], "additionalProperties": False}
+
+
+LOCAL_EXTRA = ("- consultar_internet: no tienes internet. Si la pregunta necesita información actual (noticias, "
+               "resultados, precios, horarios, estrenos; el tiempo no, para eso está tiempo) usa solo esta herramienta "
+               "y deja \"respuesta\" vacía; otro asistente con internet contestará.")
+
+
+# Fields each tool reads, with the enum values that make sense for it. The local model gets one schema per tool:
+# writing all ~19 fields as null was most of its output (130+ tokens, ~2.5 s, for "sube el volumen"), and with every
+# field optional it wandered into wrong ones ("que": "album" on a reminder) and could not go back for the right one.
+TOOL_FIELDS = {
+    "volumen_general": ["nivel", "cambio", "silenciar"], "musica": [("accion", ["reproducir", "pausar", "siguiente",
+                                                                                "anterior"])],
+    "poner_musica": ["consulta", ("que", ["cancion", "artista", "album", "lista"])],
+    "poner_video": ["consulta", ("que", ["video", "ultimo_video"])], "tiempo": ["consulta", ("que", ["hoy", "manana"])],
+    "correo": [("que", ["resumen", "candidaturas"])], "crear_evento": ["texto", "fecha", "hora"],
+    "discord": [("accion", DISCORD_ACTIONS)],
+    "microfono": ["silenciar"], "modo_privado": ["silenciar"], "recordatorio": ["segundos", "hora", "texto"],
+    "escribir_texto": ["texto"], "buscar": ["donde", "consulta"], "apagar_en": ["segundos"],
+    "buenas_noches": ["segundos"], "recordar": ["texto", "tipo"], "olvidar": ["texto"], "abrir_web": ["consulta"],
+    "ventana": [("accion", WINDOW_ACTIONS), "nombre"], "en_pantalla": ["texto", "nombre"], "crear_carpeta": ["ruta"], "crear_archivo": ["ruta", "texto"],
+    "abrir_ruta": ["ruta"], "listar_carpeta": ["ruta"], "mover": ["ruta", "destino"], "papelera": ["ruta"],
+    "buscar_archivo": ["nombre"], "abrir_programa": ["nombre"], "salida_audio": ["dispositivo"],
+    "volumen_app": ["app", "nivel", "cambio", "silenciar"], "lanzar_juego": ["juego"], "boton_panel": ["id"],
+}
+
+
+def build_schema_local(ctx):
+    schema = build_schema(ctx)
+    action = schema["properties"]["acciones"]["items"]
+    props = action["properties"]
+    variants = []
+    for tool in props["herramienta"]["enum"] + ["consultar_internet"]:
+        fields = {"herramienta": {"type": "string", "enum": [tool]}}
+        for field in TOOL_FIELDS.get(tool, []):
+            field, values = field if isinstance(field, tuple) else (field, None)
+            fields[field] = _null_or({"type": "string", "enum": values}) if values else props[field]
+        variants.append({"type": "object", "properties": fields, "required": list(fields),
+                         "additionalProperties": False})
+    schema["properties"]["acciones"]["items"] = {"anyOf": variants}
+    return schema
+
+
+# Tools where leaving every field null still means something (toggle the mic, shut down in 15 s, the user's city).
+EMPTY_OK = {"microfono", "modo_privado", "buenas_noches", "tiempo", "correo"}
+
+
+# Words of pure small talk. Not "vale", "ok" or "sí" (they answer a confirmation), nor "noches" or "días" (routines).
+SMALL_TALK = {"hola", "hey", "buenas", "tardes", "gracias", "muchas", "jarvis", "que", "bueno", "buena", "genial",
+              "guay", "crack", "de", "nada", "adios", "hasta", "luego", "eres", "el", "mejor", "tio"}
+
+
+VOLUME_WORDS = re.compile(r"\b(volumen|sonido|sube|subir|subelo|subele|baja|bajar|bajalo|bajale|alto|bajo|fuerte|"
+                          r"flojo|silencia|mutea|tope|maximo|minimo)\b")
+SHUTDOWN_TOOLS = {"buenas_noches", "apagar_en", "confirmar_pendiente"}
+
+
+def is_small_talk(order):
+    words = reglas.norm(order or "").split()
+    return bool(words) and all(w in SMALL_TALK or re.fullmatch(r"(?:j[aei]){2,}j?", w) for w in words)
+
+
+def fix_order(actions, order):
+    """What the model gets wrong whatever the prompt says, checked against the order itself: "hola jarvis" or "jajaja
+    qué bueno" still came back as a volume change ~2 in 10, and "no apagues el ordenador" as a shutdown."""
+    if is_small_talk(order):
+        return []
+    text = reglas.norm(order or "")
+    # Only a "no" aimed at the shutdown itself: "no apagues", "no me lo apagues", "que no se apague". Any "no" before an
+    # "apag" used to count, so "si no vuelvo en una hora apaga el ordenador" cancelled the shutdown it asked for.
+    if re.search(r"(?<!\bsi )\bno\s+(?:(?:me|te|se|lo|la|le|nos|los|las|quiero|que|vayas|a)\s+){0,4}apag", text):
+        cancel = {"herramienta": "boton_panel", "id": "cancelshutdown"}
+        # It also picked cancelar_recordatorios 1 time in 3, which wiped the reminders.
+        wrong = SHUTDOWN_TOOLS | (set() if re.search(r"recordatorio|alarma|temporizador|aviso", text)
+                                  else {"cancelar_recordatorios"})
+        return [cancel if a.get("herramienta") in wrong else a for a in actions]
+    # Found by the lab: chat ("¿para qué nos quedamos así de quietos?") changed the volume, and "sube un poco el
+    # volumen" set it to 50%. A volume change needs the order to speak of it, and a level needs a said number.
+    if not VOLUME_WORDS.search(text):
+        actions = [a for a in actions if a.get("herramienta") != "volumen_general" or a.get("silenciar") is not None]
+    if not re.search(r"\d", reglas.numbers_to_digits(text)):
+        # Verbs, not "baj": "va muy bajito, súbelo" asks for more.
+        down = not re.search(r"\bsub|mas alto|mas fuerte", text) and \
+            bool(re.search(r"\b(baja|bajar|bajalo|bajale|bajame|bajamelo|flojo|menos)\b|mas bajo", text))
+        actions = [dict(a, nivel=None, cambio=-10 if down else 10)
+                   if a.get("herramienta") == "volumen_general" and a.get("nivel") is not None else a for a in actions]
+    # "mejor en 20" after a reminder in minutes came back as 20 seconds 1 time in 3; nobody means seconds unsaid.
+    if not re.search(r"segund|\bseg\b|minut|\bmin\b|hora|\bh\b", text):
+        bare = {int(n) for n in re.findall(r"\ben (\d+)\b", text)}
+        actions = [dict(a, segundos=a["segundos"] * 60)
+                   if a.get("herramienta") == "recordatorio" and a.get("segundos") in bare else a for a in actions]
+    return actions
+
+
+# The local model saying it would have to look something up: it cannot, so Claude answers instead.
+LOOKS_UP = re.compile(r"\b(buscar|buscando|consultar(lo)?|internet)\b", re.I)
+
+
+def needs_internet(out):
+    """The local model meant to look it up but called nothing ("necesito buscar esa información"), or said nothing at
+    all: either way the user would get no answer, so Claude takes it."""
+    if out.get("acciones"):
+        return False
+    reply = (out.get("respuesta") or "").strip()
+    return not reply or bool(LOOKS_UP.search(reply))
+
+
+def drop_empty(actions):
+    """The local model sometimes tacks argument-less actions onto small talk ("hola" -> volumen_general with every
+    field null, which would raise the volume by 10). An action whose tool needs data and got none is noise."""
+    kept = []
+    for a in actions:
+        names = [f[0] if isinstance(f, tuple) else f for f in TOOL_FIELDS.get(a.get("herramienta"), [])]
+        if not names or a.get("herramienta") in EMPTY_OK or any(a.get(f) is not None for f in names):
+            kept.append(a)
+    return kept
+
+
+def local_fields(schema):
+    """Every field any tool of this schema can carry; the rest of the code expects them all, null if unused."""
+    return {f for v in schema["properties"]["acciones"]["items"]["anyOf"] for f in v["properties"]}
+
+
+def build_system(ctx, local=False):
+    extra = [LOCAL_EXTRA] if local else []
+    choices = _choices(ctx)
+    if choices["dispositivo"]:
+        extra.append("- salida_audio: dispositivo = por dónde sale el sonido.")
+    if choices["app"]:
+        extra.append("- volumen_app: app y uno solo de nivel, cambio (negativo para bajar: 15 o -15 si no dice "
+                     "cantidad) o silenciar.")
+    if choices["juego"]:
+        extra.append("- lanzar_juego: juego = abre un juego instalado (Steam o Epic), aunque diga solo parte del "
+                     "nombre (\"el Rocket\" = Rocket League).")
+    if choices["id"]:
+        listing = "; ".join("%s = %s" % (a["id"], a["label"]) for a in ctx["actions"])
+        extra.append("- boton_panel: id = pulsa un botón del panel (abrir apps, atajos, capturas, bloquear, apagar...). "
+                     "Botones: " + listing)
+    return SYSTEM % "\n".join(extra)
+
+
+def event_intent(args, ctx, now):
+    title = (args.get("texto") or "").strip()[:120]
+    day = calendario.parse_day(args.get("fecha"), now.date())
+    if not title or not day:
+        raise ValueError("evento sin título o sin día")
+    at = re.match(r"^\s*(\d{1,2})(?:[:.h ](\d{2}))?\s*$", args.get("hora") or "")
+    when, hhmm = "", None
+    if at:
+        h, minute = int(at.group(1)), int(at.group(2) or 0)
+        # Appointments are rarely before 8 am: "a las 5" without "de la mañana" is the afternoon.
+        if h < 8 and not re.search(r"\bde la (manana|madrugada)\b", reglas.norm(ctx.get("order") or "")):
+            h += 12
+        if h > 23 or minute > 59:
+            raise ValueError("hora imposible")
+        hhmm = "%02d:%02d" % (h, minute)
+        when = " " + agenda.spoken_time(datetime.time(h, minute))
+    ahead = (day - now.date()).days
+    spoken_day = {0: "hoy", 1: "mañana"}.get(ahead) or "el %s %d" % (agenda.DAY_NAMES[day.weekday()], day.day)
+    return {"do": "event", "title": title, "date": day.isoformat(), "time": hhmm,
+            "confirm": "¿Apunto «%s» %s%s?" % (title, spoken_day, when)}
+
+
+def to_intent(name, args, ctx, now=None):
+    """Maps a tool call to the same intent dicts the rule-based assistant produces, so execute() handles both."""
+    if name == "volumen_general":
+        # Small models fill silenciar=false next to a new level; that must not turn "baja el volumen" into "unmute".
+        if args.get("silenciar") or (args.get("silenciar") is False and args.get("nivel") is None
+                                     and args.get("cambio") is None):
+            return {"do": "mute", "on": args["silenciar"]}
+        if args.get("nivel") is not None:
+            return {"do": "volume", "level": max(0, min(100, args["nivel"]))}
+        return {"do": "volume", "delta": args.get("cambio") or 10}
+    if name == "musica":
+        acc = args["accion"]
+        if acc in ("siguiente", "anterior"):
+            return {"do": "action", "id": "next" if acc == "siguiente" else "prev", "say": ""}
+        return {"do": "media", "play": acc == "reproducir"}
+    if name == "poner_musica":
+        return {"do": "play", "query": args["consulta"], "kind": args.get("que") or "cancion"}
+    if name == "poner_video":
+        return {"do": "video", "query": args["consulta"], "latest": args.get("que") == "ultimo_video"}
+    if name == "microfono":
+        return {"do": "mic", "toggle": True} if args.get("silenciar") is None else {"do": "mic", "on": args["silenciar"]}
+    if name == "recordatorio":
+        text = (args.get("texto") or "Se acabó el tiempo")[:120]
+        hora = re.match(r"^\s*(\d{1,2})[:.h ]?(\d{2})?\s*$", args.get("hora") or "")
+        if hora:
+            # The model drops "de la mañana" from "07:30"; only the spoken order says it is to wake up.
+            said = reglas.numbers_to_digits(reglas.norm(ctx.get("order") or ""))
+            wake = re.search(r"\bdesp(ie|e)rt", "%s %s" % (said, reglas.norm(text)))
+            # The model's "09:00" loses "de la mañana" and the day, and was then read as "the next 9, am or pm":
+            # at 20:00, "a las 9 de la mañana" rang at 21:00 and "mañana a las 9" rang today. The order still says.
+            period = re.search(reglas.PERIOD, said)
+            period = period.group(1) if period and 1 <= int(hora.group(1)) <= 12 else None
+            secs = reglas.clock_seconds("a las %s %s" % (hora.group(1), hora.group(2) or "00"),
+                                           now or datetime.datetime.now(), wake=bool(wake),
+                                           days=reglas.day_offset(said), period=period)
+            if secs:
+                return {"do": "remind", "seconds": secs, "text": text}
+        if not args.get("segundos"):
+            raise ValueError("recordatorio sin tiempo")
+        return {"do": "remind", "seconds": max(1, args["segundos"]), "text": text}
+    if name == "abrir_web":
+        return {"do": "web", "site": args["consulta"]}
+    if name == "tiempo":
+        return {"do": "weather", "city": args.get("consulta"), "day": "manana" if args.get("que") == "manana" else "hoy"}
+    if name == "notificaciones":
+        return {"do": "notifications"}
+    if name == "correo":
+        return {"do": "applications" if args.get("que") == "candidaturas" else "mail"}
+    if name == "crear_evento":
+        return event_intent(args, ctx, now or datetime.datetime.now())
+    if name == "discord":
+        return {"do": "action", "id": "discorddeafen" if args.get("accion") == "ensordecer" else "discordmute",
+                "say": "Hecho."}
+    if name == "buenos_dias":
+        return {"do": "briefing"}
+    if name == "modo_privado":
+        return {"do": "private", "on": args.get("silenciar") is not False}
+    if name == "ventana":
+        return {"do": "window", "action": args["accion"], "name": args.get("nombre")}
+    if name == "en_pantalla":
+        if not args.get("texto"):
+            raise ValueError("en_pantalla sin objetivo")
+        return {"do": "screen", "goal": args["texto"][:300], "name": args.get("nombre")}
+    if name == "cancelar_recordatorios":
+        return {"do": "cancel_reminders"}
+    if name == "escribir_texto":
+        return {"do": "type", "text": args["texto"]}
+    if name == "buscar":
+        return {"do": "search", "where": args["donde"], "query": args["consulta"]}
+    if name == "estado_pc":
+        return {"do": "status"}
+    if name == "apagar_en":
+        return {"do": "shutdown_in", "seconds": max(1, args["segundos"])}
+    if name == "salida_audio":
+        dev = next(d for d in ctx["devices"] if d["label"] == args["dispositivo"])
+        return {"do": "device", "id": dev["id"]}
+    if name == "volumen_app":
+        app = next(a for a in ctx["apps"] if a["name"] == args["app"])
+        if args.get("silenciar") or (args.get("silenciar") is False and args.get("nivel") is None
+                                     and args.get("cambio") is None):
+            return {"do": "app", "app": app["app"], "mute": args["silenciar"]}
+        if args.get("nivel") is not None:
+            return {"do": "app", "app": app["app"], "level": max(0, min(100, args["nivel"]))}
+        return {"do": "app", "app": app["app"], "delta": args.get("cambio") or 15}
+    if name == "lanzar_juego":
+        game = next(g for g in ctx["games"] if g["name"] == args["juego"])
+        return {"do": "game", "appid": game["appid"]}
+    if name == "buenas_noches":
+        # qwen picks the bedtime routine for "apaga el pc en media hora" 2 times in 3: it paused the music and said
+        # goodbye. With no word about going to bed it is a plain shutdown, which asks first all the same.
+        if ctx.get("order") and not frases.GOODNIGHT.search(reglas.norm(ctx["order"])):
+            return {"do": "shutdown_in", "seconds": args.get("segundos") or 15}
+        return {"do": "goodnight", "say": "", "shutdown": max(15, args.get("segundos") or 15)}
+    if name in FILE_TOOLS:
+        return {"do": "files", "op": name, "ruta": args.get("ruta"), "destino": args.get("destino"),
+                "texto": args.get("texto"), "nombre": args.get("nombre")}
+    if name == "boton_panel":
+        return {"do": "action", "id": args["id"]}
+    raise ValueError("Herramienta desconocida: %s" % name)

@@ -12,5 +12,5 @@ from sereno import app  # noqa: E402
 
 if app.CONFIG is None:
     _dir = tempfile.mkdtemp(prefix="sereno-tests-")
-    app.arrancar(os.path.join(_dir, "data"), os.path.join(_dir, "panel-config.json"))
+    app.setup(os.path.join(_dir, "data"), os.path.join(_dir, "panel-config.json"))
     atexit.register(shutil.rmtree, _dir, ignore_errors=True)
