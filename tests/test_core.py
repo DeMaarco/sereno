@@ -7,10 +7,10 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import archivos  # noqa: E402
-import asistente  # noqa: E402
-import cerebro  # noqa: E402
-import memoria  # noqa: E402
+from sereno.windows import archivos  # noqa: E402
+from sereno.asistente import reglas  # noqa: E402
+from sereno.asistente import cerebro  # noqa: E402
+from sereno.asistente import memoria  # noqa: E402
 
 
 class MemoryTest(unittest.TestCase):
@@ -90,7 +90,7 @@ class BrainToolsTest(unittest.TestCase):
         self.assertEqual(cerebro.to_intent("buenas_noches", {"segundos": None}, {}),
                          {"do": "goodnight", "say": "", "shutdown": 15})
         self.assertEqual(cerebro.to_intent("buenas_noches", {"segundos": 3600}, {})["shutdown"], 3600)
-        rule = asistente.interpret("buenas noches jarvis", {})
+        rule = reglas.interpret("buenas noches jarvis", {})
         self.assertEqual((rule["do"], rule["shutdown"]), ("goodnight", 15))
         self.assertIn("confirm", rule)
 

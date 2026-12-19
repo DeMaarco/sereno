@@ -5,7 +5,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import mcp_sereno  # noqa: E402
+from sereno import mcp  # noqa: E402
 
 
 class FakePanel:
@@ -15,12 +15,12 @@ class FakePanel:
     def call(self, path, data=None):
         self.calls.append((path, data))
         if self.down:
-            raise mcp_sereno.PanelDown("El panel de Sereno no está en marcha.")
+            raise mcp.PanelDown("El panel de Sereno no está en marcha.")
         return self.answers.get(path, {"ok": True})
 
 
 def rpc(panel, method, params=None, id=1):
-    return mcp_sereno.handle({"jsonrpc": "2.0", "id": id, "method": method, "params": params or {}}, panel)
+    return mcp.handle({"jsonrpc": "2.0", "id": id, "method": method, "params": params or {}}, panel)
 
 
 def tool(panel, name, args):
@@ -37,10 +37,10 @@ class ProtocolTest(unittest.TestCase):
 
     def test_unknown_version_gets_ours(self):
         out = rpc(FakePanel(), "initialize", {"protocolVersion": "1999-01-01"})["result"]
-        self.assertIn(out["protocolVersion"], mcp_sereno.VERSIONS)
+        self.assertIn(out["protocolVersion"], mcp.VERSIONS)
 
     def test_notifications_get_no_answer(self):
-        self.assertIsNone(mcp_sereno.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}, FakePanel()))
+        self.assertIsNone(mcp.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}, FakePanel()))
 
     def test_unknown_method_and_tool_are_protocol_errors(self):
         # A client of the 2026 spec probes with server/discover and falls back to initialize on any other error.

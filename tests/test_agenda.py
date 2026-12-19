@@ -10,9 +10,9 @@ import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import agenda  # noqa: E402
-import asistente  # noqa: E402
-import cerebro  # noqa: E402
+from sereno.servicios import agenda  # noqa: E402
+from sereno.asistente import reglas  # noqa: E402
+from sereno.asistente import cerebro  # noqa: E402
 
 DAY = datetime.date(2026, 12, 14)  # a Monday
 
@@ -287,13 +287,13 @@ class ComposeTest(unittest.TestCase):
 class RoutingTest(unittest.TestCase):
     def test_rules_without_the_brain(self):
         for said in ("Buenos días", "¿Qué tengo hoy?", "¿qué me toca?", "dime mi agenda"):
-            self.assertEqual(asistente.interpret(said, {})["do"], "briefing", said)
-        self.assertEqual(asistente.interpret("buenas noches", {})["do"], "goodnight")
-        self.assertEqual(asistente.interpret("¿qué día es hoy?", {})["do"], "date")
-        self.assertNotEqual(asistente.interpret("¿qué tengo que hacer con el coche?", {}).get("do"), "briefing")
+            self.assertEqual(reglas.interpret(said, {})["do"], "briefing", said)
+        self.assertEqual(reglas.interpret("buenas noches", {})["do"], "goodnight")
+        self.assertEqual(reglas.interpret("¿qué día es hoy?", {})["do"], "date")
+        self.assertNotEqual(reglas.interpret("¿qué tengo que hacer con el coche?", {}).get("do"), "briefing")
 
     def test_before_the_wake_word(self):
-        match = re.compile(asistente.BEFORE_WAKE, re.I).search
+        match = re.compile(reglas.BEFORE_WAKE, re.I).search
         for said in ("Buenos días", "¿Qué tengo hoy", "Oye, ¿qué me toca", "Buenas días"):
             self.assertTrue(match(said), said)
         for said in ("y entonces se lo dije a", "buenas noches", "qué tengo que hacer con el coche de"):

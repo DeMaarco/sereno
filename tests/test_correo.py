@@ -11,10 +11,10 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import agenda  # noqa: E402
-import asistente  # noqa: E402
-import cerebro  # noqa: E402
-import correo  # noqa: E402
+from sereno.servicios import agenda  # noqa: E402
+from sereno.asistente import reglas  # noqa: E402
+from sereno.asistente import cerebro  # noqa: E402
+from sereno.servicios import correo  # noqa: E402
 
 ME = "yo@example.com"
 NOW = datetime.datetime(2026, 12, 14, 9, 0)
@@ -531,15 +531,15 @@ class RoutingTest(unittest.TestCase):
     def test_spoken_rules(self):
         for said in ("¿Tengo correo?", "revisa mi bandeja", "me ha llegado algo al correo", "dime los emails",
                      "¿tengo algún e-mail?", "mira el mail"):
-            self.assertEqual(asistente.interpret(said, {}), {"do": "mail"}, said)
+            self.assertEqual(reglas.interpret(said, {}), {"do": "mail"}, said)
         for said in ("¿Cómo van mis candidaturas?", "¿me han contestado de las ofertas?",
                      "¿alguna respuesta de las empresas?"):
-            self.assertEqual(asistente.interpret(said, {}), {"do": "applications"}, said)
+            self.assertEqual(reglas.interpret(said, {}), {"do": "applications"}, said)
 
     def test_existing_rules_are_not_stolen(self):
-        self.assertEqual(asistente.interpret("¿tengo mensajes?", {})["do"], "notifications")
-        self.assertEqual(asistente.interpret("¿qué tengo hoy?", {})["do"], "briefing")
-        self.assertEqual(asistente.interpret("abre el correo", {})["do"], "web")
+        self.assertEqual(reglas.interpret("¿tengo mensajes?", {})["do"], "notifications")
+        self.assertEqual(reglas.interpret("¿qué tengo hoy?", {})["do"], "briefing")
+        self.assertEqual(reglas.interpret("abre el correo", {})["do"], "web")
 
     def test_brain_tool(self):
         self.assertEqual(cerebro.to_intent("correo", {"que": "candidaturas"}, {}), {"do": "applications"})

@@ -6,10 +6,16 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import cerebro  # noqa: E402
-import pantalla  # noqa: E402
+from sereno.asistente import cerebro  # noqa: E402
+from sereno.windows import pantalla  # noqa: E402
 import aislado  # noqa: E402,F401  (before server: keeps the tests out of the real data/)
-import server  # noqa: E402
+from sereno import acciones  # noqa: E402
+from sereno import app  # noqa: E402
+from sereno.acciones import confirmar  # noqa: E402
+from sereno.acciones import en_pantalla  # noqa: E402
+from sereno.asistente import ordenes  # noqa: E402
+from sereno.asistente import reglas  # noqa: E402
+from sereno.windows import archivos  # noqa: E402
 
 
 def el(role, name, **kw):
@@ -212,7 +218,7 @@ class RunTest(unittest.TestCase):
 
     def test_the_browser_is_the_frontmost_browser_window(self):
         wins = [(1, "Americas", "larp"), (2, "Ocine - Helium", "chrome"), (3, "YouTube - Edge", "msedge")]
-        with mock.patch("ventanas.list_windows", return_value=wins):
+        with mock.patch("sereno.windows.ventanas.list_windows", return_value=wins):
             self.assertEqual(pantalla.find_window("el navegador"), 2)
 
     def test_an_approved_step_whose_control_is_gone_is_not_run(self):
@@ -259,7 +265,7 @@ class RunTest(unittest.TestCase):
 class FindWindowTest(unittest.TestCase):
     def test_store_apps_use_their_frame_window(self):
         windows = [(1, "Configuración", "ApplicationFrameHost"), (2, "Configuración", "SystemSettings")]
-        with mock.patch("ventanas.list_windows", return_value=windows):
+        with mock.patch("sereno.windows.ventanas.list_windows", return_value=windows):
             self.assertEqual(pantalla.find_window("configuración"), 1)
             self.assertIsNone(pantalla.find_window("spotify"))
 
@@ -267,7 +273,7 @@ class FindWindowTest(unittest.TestCase):
     def test_a_misheard_app_name_finds_the_closest_window(self):
         # Whisper heard "WhatsApp" as "Wasp", and the agent said it saw no Wasp window.
         windows = [(5, "WhatsApp", "WhatsApp.Root"), (6, "Jugando | DuoDinamico - Discord", "Discord")]
-        with mock.patch("ventanas.list_windows", return_value=windows):
+        with mock.patch("sereno.windows.ventanas.list_windows", return_value=windows):
             self.assertEqual(pantalla.find_window("Wasp"), 5)
             self.assertEqual(pantalla.find_window("wasap"), 5)
             self.assertIsNone(pantalla.find_window("Telegram"))
@@ -276,7 +282,7 @@ class FindWindowTest(unittest.TestCase):
         # "Escribe por WhatsApp que ya estoy" with no app picked out ran on Discord, the window in front on another screen.
         windows = [(5, "WhatsApp", "WhatsApp.Root"), (6, "Jugando | DuoDinamico - Discord", "Discord"),
                    (7, "Panel de escritorio", "WindowsTerminal")]
-        with mock.patch("ventanas.list_windows", return_value=windows):
+        with mock.patch("sereno.windows.ventanas.list_windows", return_value=windows):
             self.assertEqual(pantalla.app_in_goal("escribe por WhatsApp que ya estoy"), "WhatsApp")
             self.assertEqual(pantalla.app_in_goal("en discord entra al canal general"), "Discord")
             self.assertIsNone(pantalla.app_in_goal("dale a aceptar"))
@@ -314,7 +320,7 @@ class BrainTest(unittest.TestCase):
 
 class ServerTest(unittest.TestCase):
     def tearDown(self):
-        server.PENDING.update(token=None, intent=None)
+        confirmar.PENDING.update(token=None, intent=None)
 
     def test_a_risky_step_is_parked_and_the_yes_carries_on(self):
         step = {"accion": "pulsar", "control": "Enviar", "texto": None}
@@ -327,12 +333,12 @@ class ServerTest(unittest.TestCase):
         with mock.patch.object(pantalla, "find_window", return_value=42), \
                 mock.patch.object(pantalla, "UIABackend"), mock.patch.object(pantalla, "run", run), \
                 mock.patch.object(pantalla.user32, "IsWindow", return_value=True):
-            out = server.execute({"do": "screen", "goal": "envíalo", "name": None})
+            out = acciones.ejecutar({"do": "screen", "goal": "envíalo", "name": None})
             self.assertEqual(out["reply"], "¿Lo envío?")
-            self.assertEqual(out["confirm"], server.PENDING["token"])
-            self.assertEqual(server.PENDING["intent"]["hwnd"], 42)
-            self.assertGreater(server.PENDING["until"], time.time())
-            self.assertEqual(server.confirm_pending(), "Enviado.")
+            self.assertEqual(out["confirm"], confirmar.PENDING["token"])
+            self.assertEqual(confirmar.PENDING["intent"]["hwnd"], 42)
+            self.assertGreater(confirmar.PENDING["until"], time.time())
+            self.assertEqual(confirmar.confirm_pending(), "Enviado.")
         self.assertEqual(runs[1], ("envíalo", ["h"], step))
 
     def screen(self, run, **kw):
@@ -344,8 +350,8 @@ class ServerTest(unittest.TestCase):
             time.sleep(0.3)
             return {"say": "Listo, cuatro entradas."}
         voice = mock.Mock()
-        with self.screen(run), mock.patch.object(server, "SCREEN_WAIT", 0.05), mock.patch.object(server, "VOICE", voice):
-            out = server.execute({"do": "screen", "goal": "reserva", "name": "navegador"})
+        with self.screen(run), mock.patch.object(en_pantalla, "SCREEN_WAIT", 0.05), mock.patch.object(app, "VOICE", voice):
+            out = acciones.ejecutar({"do": "screen", "goal": "reserva", "name": "navegador"})
             self.assertIn("te aviso", out["reply"])
             for _ in range(40):
                 if voice.announce.called:
@@ -359,24 +365,24 @@ class ServerTest(unittest.TestCase):
                 time.sleep(0.02)
             return {"say": "Parado."}
         voice = mock.Mock()
-        with self.screen(run), mock.patch.object(server, "SCREEN_WAIT", 0.05), mock.patch.object(server, "VOICE", voice):
-            server.execute({"do": "screen", "goal": "reserva", "name": "navegador"})
-            self.assertEqual(server.ask("para")["reply"], "Vale, lo dejo.")
+        with self.screen(run), mock.patch.object(en_pantalla, "SCREEN_WAIT", 0.05), mock.patch.object(app, "VOICE", voice):
+            acciones.ejecutar({"do": "screen", "goal": "reserva", "name": "navegador"})
+            self.assertEqual(ordenes.ask("para")["reply"], "Vale, lo dejo.")
             for _ in range(40):
-                if not server.SCREEN["stop"]:
+                if not en_pantalla.SCREEN["stop"]:
                     break
                 time.sleep(0.05)
-        self.assertIsNone(server.SCREEN["stop"])
+        self.assertIsNone(en_pantalla.SCREEN["stop"])
         voice.announce.assert_not_called()
         said = [t for t in ("Para.", "Déjalo, Jarvis", "para ya", "para la música", "para el ordenador a las 3")
-                if server.STOP_SCREEN.match(server.asistente.clean(t))]
+                if en_pantalla.STOP_SCREEN.match(reglas.clean(t))]
         self.assertEqual(said, ["Para.", "Déjalo, Jarvis", "para ya"])
 
     def test_while_gaming_the_window_is_never_brought_to_the_front(self):
         backend = mock.Mock()
         with self.screen(mock.Mock(return_value={"say": "Hecho."}), backend=backend), \
-                mock.patch.object(server.GAME, "on", True):
-            server.execute({"do": "screen", "goal": "reserva", "name": "navegador"})
+                mock.patch.object(app.GAME, "on", True):
+            acciones.ejecutar({"do": "screen", "goal": "reserva", "name": "navegador"})
         self.assertTrue(backend.call_args.kwargs["background"])
 
     def test_a_login_wait_lasts_five_minutes_and_the_go_carries_on_signed_in(self):
@@ -389,29 +395,29 @@ class ServerTest(unittest.TestCase):
                                                               "login_ok": True}}
             return {"say": "Hecho."}
         with self.screen(run), mock.patch.object(pantalla.user32, "IsWindow", return_value=True):
-            server.execute({"do": "screen", "goal": "reserva", "name": "navegador"})
-            self.assertGreater(server.PENDING["until"], time.time() + 200)
-            self.assertEqual(server.confirm_pending(), "Hecho.")
+            acciones.ejecutar({"do": "screen", "goal": "reserva", "name": "navegador"})
+            self.assertGreater(confirmar.PENDING["until"], time.time() + 200)
+            self.assertEqual(confirmar.confirm_pending(), "Hecho.")
         self.assertEqual((calls[1]["site"], calls[1]["login_ok"], calls[1]["history"]), ("ocine.es", True, ["h"]))
 
     def test_waits_for_a_window_that_is_still_opening(self):
         # "Abre WhatsApp y escríbele a Paco": the screen step runs while the app is still starting.
         found = iter([None, None, 42])
         with mock.patch.object(pantalla, "find_window", side_effect=lambda name: next(found)), \
-                mock.patch.object(server.archivos, "start_menu_programs", return_value={}), \
-                mock.patch.object(pantalla, "UIABackend"), mock.patch.object(server.time, "sleep"), \
+                mock.patch.object(archivos, "start_menu_programs", return_value={}), \
+                mock.patch.object(pantalla, "UIABackend"), mock.patch.object(time, "sleep"), \
                 mock.patch.object(pantalla, "run", return_value={"say": "Hecho."}):
-            self.assertEqual(server.execute({"do": "screen", "goal": "x", "name": "WhatsApp"})["reply"], "Hecho.")
+            self.assertEqual(acciones.ejecutar({"do": "screen", "goal": "x", "name": "WhatsApp"})["reply"], "Hecho.")
 
     def test_an_app_running_in_the_tray_is_opened_to_get_its_window(self):
         # WhatsApp closed with the X keeps running in the tray, with no window: "no veo ninguna ventana de WhatsApp".
         found, opened = iter([None, 42]), []
         with mock.patch.object(pantalla, "find_window", side_effect=lambda name: next(found)), \
-                mock.patch.object(server.archivos, "start_menu_programs", return_value={"WhatsApp": "W!App"}), \
-                mock.patch.object(server.os, "startfile", side_effect=opened.append), \
-                mock.patch.object(pantalla, "UIABackend"), mock.patch.object(server.time, "sleep"), \
+                mock.patch.object(archivos, "start_menu_programs", return_value={"WhatsApp": "W!App"}), \
+                mock.patch.object(os, "startfile", side_effect=opened.append), \
+                mock.patch.object(pantalla, "UIABackend"), mock.patch.object(time, "sleep"), \
                 mock.patch.object(pantalla, "run", return_value={"say": "Hecho."}):
-            self.assertEqual(server.execute({"do": "screen", "goal": "x", "name": "Wasp"})["reply"], "Hecho.")
+            self.assertEqual(acciones.ejecutar({"do": "screen", "goal": "x", "name": "Wasp"})["reply"], "Hecho.")
         self.assertEqual(opened, ["shell:AppsFolder\\W!App"])
 
     def test_the_app_said_in_the_goal_is_used_when_none_was_picked_out(self):
@@ -419,17 +425,17 @@ class ServerTest(unittest.TestCase):
         with mock.patch.object(pantalla, "app_in_goal", return_value="WhatsApp"), \
                 mock.patch.object(pantalla, "find_window", side_effect=lambda name: asked.append(name) or 42), \
                 mock.patch.object(pantalla, "UIABackend"), mock.patch.object(pantalla, "run", return_value={"say": "Hecho."}):
-            server.execute({"do": "screen", "goal": "escribe por WhatsApp que ya estoy", "name": None})
+            acciones.ejecutar({"do": "screen", "goal": "escribe por WhatsApp que ya estoy", "name": None})
         self.assertEqual(asked, ["WhatsApp"])
 
     def test_no_window_is_said_plainly(self):
         with mock.patch.object(pantalla, "find_window", return_value=None), \
                 mock.patch.object(pantalla, "app_in_goal", return_value=None), \
-                mock.patch.object(server.archivos, "start_menu_programs", return_value={}), \
-                mock.patch.object(server.time, "sleep"):
-            self.assertEqual(server.execute({"do": "screen", "goal": "x", "name": "Spotify"})["reply"],
+                mock.patch.object(archivos, "start_menu_programs", return_value={}), \
+                mock.patch.object(time, "sleep"):
+            self.assertEqual(acciones.ejecutar({"do": "screen", "goal": "x", "name": "Spotify"})["reply"],
                              "No veo ninguna ventana de Spotify abierta.")
-            self.assertEqual(server.execute({"do": "screen", "goal": "x", "name": None})["reply"],
+            self.assertEqual(acciones.ejecutar({"do": "screen", "goal": "x", "name": None})["reply"],
                              "Dime en qué programa lo hago.")
 
 

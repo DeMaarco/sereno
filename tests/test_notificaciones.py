@@ -6,9 +6,9 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import asistente  # noqa: E402
-import cerebro  # noqa: E402
-import notificaciones  # noqa: E402
+from sereno.asistente import reglas  # noqa: E402
+from sereno.asistente import cerebro  # noqa: E402
+from sereno.windows import notificaciones  # noqa: E402
 
 T0 = 1_800_000_000
 
@@ -75,8 +75,8 @@ class NotificationsTest(unittest.TestCase):
         self.assertEqual(notificaciones.read(os.path.join(self.tmp.name, "no.db")), [])
 
     def test_voice_routes(self):
-        self.assertEqual(asistente.interpret("¿tengo mensajes?", {}), {"do": "notifications"})
-        self.assertEqual(asistente.interpret("léeme las notificaciones", {}), {"do": "notifications"})
+        self.assertEqual(reglas.interpret("¿tengo mensajes?", {}), {"do": "notifications"})
+        self.assertEqual(reglas.interpret("léeme las notificaciones", {}), {"do": "notifications"})
         self.assertEqual(cerebro.to_intent("notificaciones", {}, {}), {"do": "notifications"})
 
 

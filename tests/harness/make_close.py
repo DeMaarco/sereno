@@ -34,6 +34,6 @@ setTimeout(function () { ST.voice.event = {id: 6, heard: "hola", reply: "Hola.",
 setTimeout(function () { document.getElementById("aiq").focus(); }, 41000);
 setTimeout(function () { OUT.typing8s = ai(); OUT.played = PLAYED; var p = document.createElement("pre"); p.id = "RESULT"; p.textContent = JSON.stringify(OUT); document.body.appendChild(p); }, 50000);
 </script>''' % (json.dumps(ST), json.dumps(AC))
-h = open(ROOT + r"\web\index.html", encoding="utf-8").read()
+h = open(ROOT + r"\sereno\panel\web\index.html", encoding="utf-8").read()
 h = h.replace('<script>\n(function', mock + '\n<script>\n(function', 1)
 open("shots/close.html", "w", encoding="utf-8").write(h)

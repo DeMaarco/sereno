@@ -6,8 +6,8 @@ import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import cerebro  # noqa: E402
-import musica  # noqa: E402
+from sereno.asistente import cerebro  # noqa: E402
+from sereno.servicios import musica  # noqa: E402
 
 TRACK = {"tracks": {"items": [{"uri": "spotify:track:1", "name": "No puedo vivir sin ti",
                                "artists": [{"name": "Aitana"}]}]}}

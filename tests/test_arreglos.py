@@ -1,5 +1,6 @@
 """Regression tests for the bugs fixed after the full code review (one test per bug, named after what broke)."""
 import datetime
+import html
 import os
 import sys
 import tempfile
@@ -8,29 +9,36 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import agenda  # noqa: E402
-import archivos  # noqa: E402
-import mcp_sereno  # noqa: E402
-import memoria  # noqa: E402
-import recordatorios  # noqa: E402
-import asistente  # noqa: E402
-import calendario  # noqa: E402
-import cerebro  # noqa: E402
-import correo  # noqa: E402
-import pantalla  # noqa: E402
+from sereno.servicios import agenda  # noqa: E402
+from sereno.windows import archivos  # noqa: E402
+from sereno import mcp  # noqa: E402
+from sereno.asistente import memoria  # noqa: E402
+from sereno.servicios import recordatorios  # noqa: E402
+from sereno.asistente import reglas  # noqa: E402
+from sereno.servicios import calendario  # noqa: E402
+from sereno.asistente import cerebro  # noqa: E402
+from sereno.servicios import correo  # noqa: E402
+from sereno.windows import pantalla  # noqa: E402
 import aislado  # noqa: E402,F401  (before server: keeps the tests out of the real data/)
-import server  # noqa: E402
+from sereno import config  # noqa: E402
+from sereno.acciones import confirmar  # noqa: E402
+from sereno.panel import servidor  # noqa: E402
+from sereno.servicios import juegos  # noqa: E402
+from sereno.voz import puente  # noqa: E402
+from sereno.windows import audio  # noqa: E402
+from sereno.windows import multimedia  # noqa: E402
+from sereno.windows import procesos  # noqa: E402
 
 EVENING = datetime.datetime(2026, 12, 7, 20, 0)
 
 
 def said(text):
-    return asistente.numbers_to_digits(asistente.norm(text))
+    return reglas.numbers_to_digits(reglas.norm(text))
 
 
 class ClockTest(unittest.TestCase):
     def at(self, text, now=EVENING):
-        return now + datetime.timedelta(seconds=asistente.clock_seconds(said(text), now))
+        return now + datetime.timedelta(seconds=reglas.clock_seconds(said(text), now))
 
     def test_minutes_after_y_and_menos(self):
         self.assertEqual(self.at("a las siete y veinte").time(), datetime.time(7, 20))
@@ -46,11 +54,11 @@ class ClockTest(unittest.TestCase):
         self.assertEqual(self.at("mañana por la mañana a las 8"), datetime.datetime(2026, 12, 8, 8, 0))
 
     def test_morning_said_is_not_tomorrow(self):
-        self.assertEqual(asistente.day_offset(said("a las 9 de la mañana")), 0)
+        self.assertEqual(reglas.day_offset(said("a las 9 de la mañana")), 0)
 
     def test_compound_durations(self):
-        self.assertEqual(asistente.seconds_in(said("en dos horas y media")), 9000)
-        self.assertEqual(asistente.seconds_in(said("en una hora y 20 minutos")), 4800)
+        self.assertEqual(reglas.seconds_in(said("en dos horas y media")), 9000)
+        self.assertEqual(reglas.seconds_in(said("en una hora y 20 minutos")), 4800)
 
     def test_model_time_keeps_the_period_and_day_of_the_order(self):
         args = {"herramienta": "recordatorio", "texto": "llamar al banco", "hora": "09:00"}
@@ -63,11 +71,11 @@ class ClockTest(unittest.TestCase):
 
 class OrdersTest(unittest.TestCase):
     def test_music_pause_and_resume_do_not_open_spotify(self):
-        self.assertEqual(asistente.quick("para la música", {})["do"], "media")
-        self.assertEqual(asistente.quick("reanuda la música", {}), {"do": "media", "play": True, "say": ""})
+        self.assertEqual(reglas.quick("para la música", {})["do"], "media")
+        self.assertEqual(reglas.quick("reanuda la música", {}), {"do": "media", "play": True, "say": ""})
 
     def test_quita_el_silencio_unmutes(self):
-        self.assertEqual(asistente.interpret("quita el silencio", {})["on"], False)
+        self.assertEqual(reglas.interpret("quita el silencio", {})["on"], False)
 
     def test_conditional_shutdown_is_not_a_refusal(self):
         off = [{"herramienta": "apagar_en", "segundos": 3600}]
@@ -104,21 +112,21 @@ class SafetyTest(unittest.TestCase):
 
     def test_volume_rejects_nan(self):
         with self.assertRaises(ValueError):
-            server.set_volume(float("nan"))
+            audio.set_volume(float("nan"))
         with self.assertRaises(ValueError):
-            server.set_app_volume("x.exe", level=float("nan"))
+            audio.set_app_volume("x.exe", level=float("nan"))
 
     def test_pin_compare_survives_numbers_and_accents(self):
-        self.assertTrue(server._same("123456", 123456))
-        self.assertFalse(server._same("ñ", "123456"))
+        self.assertTrue(config.same_secret("123456", 123456))
+        self.assertFalse(config.same_secret("ñ", "123456"))
 
     def test_spotify_page_escapes_the_message(self):
-        page = server.SPOTIFY_PAGE % {"status": "x", "msg": server.html.escape("<script>"), "redirect": "r",
+        page = servidor.SPOTIFY_PAGE % {"status": "x", "msg": html.escape("<script>"), "redirect": "r",
                                       "nonce": "n"}
         self.assertNotIn("<script>", page)
 
     def test_push_to_talk_is_still_a_method(self):
-        self.assertTrue(callable(server.Voice().talk))
+        self.assertTrue(callable(puente.Voice().talk))
 
 
 class BrokenFeaturesTest(unittest.TestCase):
@@ -232,8 +240,8 @@ class ScreenAgentTest(unittest.TestCase):
 
 class MoreOrdersTest(unittest.TestCase):
     def test_relative_volume(self):
-        self.assertEqual(asistente.interpret("sube el volumen 20 puntos", {})["delta"], 20)
-        self.assertEqual(asistente.interpret("sube el volumen al 50", {})["level"], 50)
+        self.assertEqual(reglas.interpret("sube el volumen 20 puntos", {})["delta"], 20)
+        self.assertEqual(reglas.interpret("sube el volumen al 50", {})["level"], 50)
 
     def test_remember_request_phrased_as_a_question(self):
         self.assertFalse(cerebro.is_question("¿Puedes recordar que soy alérgico a las nueces?"))
@@ -258,38 +266,38 @@ class MoreOrdersTest(unittest.TestCase):
 
 class ServerTest(unittest.TestCase):
     def test_confirmation_runs_once(self):
-        server.PENDING.update(token="t", intent={"do": "x"}, until=9e12)
-        self.assertEqual(server.take_pending("t"), {"do": "x"})
-        self.assertIsNone(server.take_pending("t"))
-        self.assertIsNone(server.take_pending())
+        confirmar.PENDING.update(token="t", intent={"do": "x"}, until=9e12)
+        self.assertEqual(confirmar.take_pending("t"), {"do": "x"})
+        self.assertIsNone(confirmar.take_pending("t"))
+        self.assertIsNone(confirmar.take_pending())
 
     def test_host_header(self):
-        self.assertTrue(server.host_allowed("localhost:8800"))
-        self.assertTrue(server.host_allowed("127.0.0.1:8800"))
-        self.assertFalse(server.host_allowed("evil.example:8800"))
+        self.assertTrue(config.host_allowed("localhost:8800"))
+        self.assertTrue(config.host_allowed("127.0.0.1:8800"))
+        self.assertFalse(config.host_allowed("evil.example:8800"))
 
     def test_media_source_labels(self):
-        self.assertEqual(server.media_source("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App", ""), "Applemusicwin")
-        with mock.patch.object(server, "now_playing", return_value=None):
-            self.assertEqual(server.media_source("308046B0AF4A39CB", ""), "Navegador")
-            self.assertNotEqual(server.media_source("Blizzard.StarCraft!App", ""), "Navegador")
+        self.assertEqual(multimedia.media_source("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App", ""), "Applemusicwin")
+        with mock.patch.object(multimedia, "now_playing", return_value=None):
+            self.assertEqual(multimedia.media_source("308046B0AF4A39CB", ""), "Navegador")
+            self.assertNotEqual(multimedia.media_source("Blizzard.StarCraft!App", ""), "Navegador")
 
     def test_odd_epic_manifest_is_skipped(self):
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(server, "EPIC_MANIFESTS", tmp), \
-                mock.patch.object(server, "running_paths", return_value=[]):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(juegos, "EPIC_MANIFESTS", tmp), \
+                mock.patch.object(procesos, "running_paths", return_value=[]):
             for name, body in (("a.item", '{"AppName": "x", "AppCategories": null, "InstallLocation": null}'),
                                ("b.item", "[1, 2]"), ("c.item", '{"AppName": "y", "DisplayName": "Juego"}')):
                 with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
                     f.write(body)
-            self.assertEqual(sorted(g["appid"] for g in server.epic_games()), ["epic:x", "epic:y"])
+            self.assertEqual(sorted(g["appid"] for g in juegos.epic_games()), ["epic:x", "epic:y"])
 
 
 class McpTest(unittest.TestCase):
     def test_slow_order_is_not_reported_as_panel_down(self):
-        panel = mcp_sereno.Panel.__new__(mcp_sereno.Panel)
+        panel = mcp.Panel.__new__(mcp.Panel)
         panel.url, panel.token = "http://127.0.0.1:1", ""
-        with mock.patch.object(mcp_sereno.urllib.request, "urlopen", side_effect=TimeoutError()):
-            with self.assertRaises(mcp_sereno.PanelSlow):
+        with mock.patch.object(mcp.urllib.request, "urlopen", side_effect=TimeoutError()):
+            with self.assertRaises(mcp.PanelSlow):
                 panel._request("/api/ask", {"text": "x"})
 
 

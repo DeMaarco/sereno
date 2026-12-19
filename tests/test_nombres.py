@@ -6,8 +6,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import nombres  # noqa: E402
-import ventanas  # noqa: E402
+from sereno.asistente import nombres  # noqa: E402
+from sereno.windows import ventanas  # noqa: E402
 
 
 class CorrectTest(unittest.TestCase):

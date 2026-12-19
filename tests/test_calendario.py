@@ -9,8 +9,8 @@ import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import calendario  # noqa: E402
-import cerebro  # noqa: E402
+from sereno.servicios import calendario  # noqa: E402
+from sereno.asistente import cerebro  # noqa: E402
 
 TODAY = datetime.date(2026, 12, 17)  # Thursday
 

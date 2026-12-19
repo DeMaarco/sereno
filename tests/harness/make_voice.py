@@ -22,6 +22,6 @@ setTimeout(function () { ST.voice.listening = false; }, 10000);
 setTimeout(function () { snap("idle"); document.getElementById("aiwake").click(); }, 12500);
 setTimeout(function () { snap("off"); OUT.posts = POSTS; var p = document.createElement("pre"); p.id = "RESULT"; p.textContent = JSON.stringify(OUT); document.body.appendChild(p); }, 14000);
 </script>''' % (json.dumps(ST), json.dumps(AC))
-h = open(ROOT + r"\web\index.html", encoding="utf-8").read()
+h = open(ROOT + r"\sereno\panel\web\index.html", encoding="utf-8").read()
 h = h.replace('<script>\n(function', mock + '\n<script>\n(function', 1)
 open("shots/voice.html", "w", encoding="utf-8").write(h)

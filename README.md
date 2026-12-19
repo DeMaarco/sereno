@@ -1,4 +1,4 @@
-<p align="center"><img src="web/logo.svg" width="160" alt="Sereno"></p>
+<p align="center"><img src="sereno/panel/web/logo.svg" width="160" alt="Sereno"></p>
 
 # Sereno
 
@@ -195,24 +195,46 @@ Cada orden sigue este camino:
    prepara el resto. Las órdenes claras, como «sube el volumen» o «qué hora es», se saltan el modelo. Lo que preguntes
    desde la tablet sigue el mismo camino.
 
-| Fichero | Qué hace |
-| --- | --- |
-| `server.py` | El panel: servidor web, ejecuta las acciones y coordina lo demás |
-| `jarvis.py` | Micrófono, palabra de activación, transcripción y voz |
-| `cerebro.py` | Instrucciones y esquema de herramientas para el modelo, local primero y Claude de respaldo |
-| `asistente.py` | Reglas para entender órdenes sin modelo, como horas, volumen o apagado |
-| `correo.py` | Gmail por IMAP en solo lectura, clasificación y seguimiento de candidaturas |
-| `agenda.py` | Briefing de buenos días a partir de calendarios ICS |
-| `calendario.py` | Apunta eventos en iCloud por CalDAV |
-| `musica.py` | Spotify por su API y YouTube |
-| `partida.py` | Modo partida: detecta el juego, cuenta la sesión y la resume |
-| `recordatorios.py` | Alarmas y recordatorios, guardados en disco |
-| `memoria.py` | Lo que le pides que recuerde, en SQLite |
-| `notificaciones.py` | Lee las notificaciones de Windows |
-| `pantalla.py` | Maneja la ventana de un programa con UI Automation, paso a paso, con Claude decidiendo los pasos |
-| `ventanas.py`, `archivos.py`, `tiempo.py` | Ventanas, archivos y el tiempo (Open-Meteo, sin clave) |
-| `mcp_sereno.py` | Servidor MCP para que Claude Code u otros agentes usen Sereno |
-| `web/` | La página del panel y la de la tablet |
+El código está en el paquete `sereno/`, ordenado por lo que hace. En la raíz quedan solo los lanzadores
+(`server.py`, `mcp_sereno.py` y los `.bat`) y lo tuyo: `panel-config.json`, `data/` y `models/`.
+
+```
+sereno/
+├── app.py              Arranque: crea el estado compartido (config, voz, cerebro...) y lo pone en marcha
+├── config.py           panel-config.json, botones por defecto y quién puede entrar al panel (IP, nombres)
+├── rutas.py            Dónde están data/, models/, la config y la web
+├── vigilantes.py       Hilos de fondo: juegos, notificaciones y correo
+├── mcp.py              Servidor MCP para que Claude Code u otros agentes usen Sereno
+├── asistente/          Entender la orden
+│   ├── ordenes.py      De la orden a la respuesta: reglas, después el cerebro y, si falla, las reglas otra vez
+│   ├── reglas.py       Órdenes que se entienden sin modelo: horas, volumen, apagado, navegación...
+│   ├── cerebro.py      Instrucciones y esquema de herramientas: modelo local primero y Claude de respaldo
+│   ├── memoria.py      Lo que le pides que recuerde, en SQLite
+│   ├── nombres.py      Nombres de tus programas, juegos y webs aprendidos con voces sintéticas
+│   └── laboratorio.py  Pruebas que se hace solo mientras no estás
+├── acciones/           Lo que sabe hacer: una función por tipo de orden, registrada con @accion
+│   ├── __init__.py     El registro, ejecutar() y qué órdenes piden confirmación
+│   ├── confirmar.py    La orden que espera tu «sí», con un token que caduca
+│   ├── sonido.py, multimedia.py, sistema.py, web.py, info.py, en_pantalla.py
+│   ├── botones.py      Los botones del panel
+│   └── buzon.py        El correo tal como lo usa el asistente
+├── voz/
+│   ├── microfono.py    El micrófono por winmm
+│   ├── escucha.py      Palabra de activación con Vosk y grabación de la orden
+│   ├── transcripcion.py Parakeet/Whisper, detector de voz y transcripción adelantada
+│   ├── habla.py        La voz con Kokoro, frase a frase
+│   └── puente.py       Une micrófono, cerebro y voces (la del PC y la del móvil)
+├── windows/            El PC: audio, teclado, procesos, ventanas, pantalla (UI Automation), archivos,
+│                       notificaciones, lo que suena (media.ps1) y el estado (CPU, GPU, temperaturas)
+├── servicios/          Fuera del PC: correo (Gmail), agenda (ICS), calendario (iCloud), música (Spotify y YouTube),
+│                       el tiempo (Open-Meteo), recordatorios, partidas, juegos (Steam y Epic) y uso de los botones
+└── panel/
+    ├── servidor.py     Servidor web: la página, su API con PIN y cookie, y enlazar Spotify
+    └── web/            La página del panel y la de la tablet
+```
+
+Para añadir algo que Sereno sepa hacer, se escribe una función en `acciones/` con `@accion("nombre")`; si no se puede
+deshacer, se registra con `confirmar=True` y pedirá tu «sí» antes de ejecutarse.
 
 ## Problemas frecuentes
 
